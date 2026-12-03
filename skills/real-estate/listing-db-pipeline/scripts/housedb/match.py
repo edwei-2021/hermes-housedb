@@ -301,7 +301,7 @@ def _consensus_coord(members: list[dict]):
 
 PROPERTY_FIELDS = ["kind", "city", "district", "road", "building_type", "floor", "total_floors",
                    "built_year", "building_ping", "main_ping", "balcony_ping", "public_ping",
-                   "land_ping", "rooms", "halls", "baths"]
+                   "land_ping", "area_basis", "rooms", "halls", "baths"]
 
 
 def run(conn: sqlite3.Connection, listings: list[dict], at: str | None = None) -> dict:

@@ -17,7 +17,8 @@ from .. import normalize as N
 LISTING_FIELDS = [
     "source", "source_id", "url", "listing_type", "title", "price", "unit_price",
     "deposit", "building_ping", "main_ping", "balcony_ping", "public_ping",
-    "land_ping", "rooms", "halls", "baths", "floor", "total_floors", "built_year",
+    "land_ping", "area_basis",
+    "rooms", "halls", "baths", "floor", "total_floors", "built_year",
     "building_type", "usage", "parking", "city", "district", "road", "coords",
     "agency", "extra", "kind", "posted_at", "description", "raw_attrs",
 ]
@@ -266,6 +267,11 @@ def fill_common(d: dict, text: str, labels: dict, snap: dict) -> None:
         up = g("unit_price")
         d["unit_price"] = N.to_yuan(up) if up else None
     d["building_ping"] = N.to_ping(g("building_ping"))
+    # 口徑只看實際命中的標籤：只有來源明確寫「權狀/登記坪數」才算權狀，
+    # 「建坪」「坪數」等含糊寫法留 NULL（不猜）。
+    hit = field_with_label(text, labels.get("building_ping", []))
+    if hit:
+        d["area_basis"] = N.area_basis_of(hit[0])
     d["main_ping"] = N.to_ping(g("main_ping"))
     d["balcony_ping"] = N.to_ping(g("balcony_ping"))
     d["public_ping"] = N.to_ping(g("public_ping"))

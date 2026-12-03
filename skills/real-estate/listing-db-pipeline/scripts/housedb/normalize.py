@@ -87,6 +87,19 @@ def to_ping(s: str | None) -> float | None:
     return None
 
 
+def area_basis_of(label: str | None) -> str | None:
+    """從來源標籤判斷坪數口徑：'權狀'／'登記' → '權狀'；'使用' → '使用'；其他 → None（未知）。
+
+    口徑決定單價能不能算：只有權狀坪數可以當單價的分母，使用坪一律不參與
+    （決定紀錄 2026-12-04 C）。標籤不明確時保持 None，不猜。"""
+    s = clean(label)
+    if "權狀" in s or "登記" in s:
+        return "權狀"
+    if "使用" in s:
+        return "使用"
+    return None
+
+
 def _floor_token(tok: str) -> int | None:
     tok = tok.upper().strip()
     if tok.startswith("B"):

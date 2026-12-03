@@ -15,6 +15,10 @@
 
 ## 待辦（開工後）
 - [ ] 591 parser 擴充 land.591.com.tw 土地 URL
-- [ ] fetch/crawl 加 robots 閘道（24h 快取、Disallow→跳過＋回報）
+- [x] fetch/crawl 加 robots 閘道（24h 快取、Disallow→暫停來源＋回報，2026-12-04 實作）
 - [ ] 通知投遞依本環境慣例（tgwrap/hermes send）
 - [ ] 第 4 階段 repo 建立與 CI
+
+## 2026-12-04 第二批批准（改進併入 repo）
+
+「2026-12-04 Ed 批准四項改進併入 repo：A 擷取分層（HTTP 輕通道優先、Playwright 備援，端點實測留第 1 階段）、B 接既有資產（door.db 唯讀定位＋內政部 lvr 實價/租賃匯入 price_ref）、C 坪數口徑欄位化（area_basis，單價只認權狀）、D 每日抓取排 03:00 錯峰。E 資料層統一：僅記錄，進行前須另行請示 Ed，避免影響既有任務。」

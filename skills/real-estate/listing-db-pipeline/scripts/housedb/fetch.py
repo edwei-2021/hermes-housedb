@@ -26,6 +26,8 @@ import random
 import time
 from datetime import datetime, timezone
 
+from .robots import RobotsBlockedError, RobotsGate  # 擷取前的閘道（預設開啟）
+
 EXTRACT_JS = r"""
 () => ({
   title: document.title,
@@ -59,50 +61,87 @@ MAX_XHR_BYTES = 2_000_000
 
 
 class BrowserFetcher:
-    """在同一個瀏覽器 context 裡連續擷取多頁。
+    """在同一個瀏覽器工作階段裡連續擷取多頁。
 
         with BrowserFetcher(delay=(3, 6)) as f:
             snap = f.fetch(url)                 # 物件頁
             snap = f.fetch(list_url, scrolls=4) # 列表頁：多捲幾次觸發 lazy-load
 
     兩次 fetch 之間會自動等待 delay 秒（隨機），控制對網站的請求頻率。
+
+    backend="render"（預設）：一律用 Playwright 渲染。
+    backend="auto"：先用 HTTP 輕通道（httpfetch）抓，頁面需要渲染（needs_render）
+    才升級到 Playwright；瀏覽器因此延遲到真的需要時才啟動。
+
+    robots：RobotsGate 閘道，預設開啟。每個網址擷取前先查 robots.txt，
+    不允許就丟 RobotsBlockedError，交由上層記錄並暫停這個來源。
     """
 
     def __init__(self, delay: tuple[float, float] = (3.0, 6.0), headless: bool = True,
                  timeout_ms: int = 45_000, context_options: dict | None = None,
-                 screenshot: bool = True, max_photos: int = 40):
+                 screenshot: bool = True, max_photos: int = 40,
+                 backend: str = "render", robots: RobotsGate | None = None):
+        if backend not in ("auto", "render"):
+            raise ValueError(f"backend 必須是 'auto' 或 'render'：{backend}")
         self.delay, self.headless, self.timeout_ms = delay, headless, timeout_ms
         self.screenshot, self.max_photos = screenshot, max_photos
         self.context_options = context_options or {}
+        self.backend = backend
+        self.robots = robots if robots is not None else RobotsGate()
         self._last = 0.0
+        self._pw = self._browser = self.ctx = None
 
     def __enter__(self):
+        # auto 模式延遲啟動瀏覽器：輕通道就夠用的批次完全不开 Chromium
+        if self.backend == "render":
+            self._start_browser()
+        return self
+
+    def _start_browser(self):
+        if self.ctx is not None:
+            return
         from playwright.sync_api import sync_playwright  # 延遲載入：離線功能不需要 Playwright
         self._pw = sync_playwright().start()
         self._browser = self._pw.chromium.launch(headless=self.headless)
         self.ctx = self._browser.new_context(locale="zh-TW", timezone_id="Asia/Taipei",
                                              viewport={"width": 1366, "height": 900},
                                              **self.context_options)
-        return self
 
     def __exit__(self, *exc):
-        try:
-            self._browser.close()
-        finally:
-            self._pw.stop()
+        if self.ctx is not None:
+            try:
+                if self._browser is not None:
+                    self._browser.close()
+            finally:
+                self._pw.stop()
+            self.ctx = None
+
+    def _fetch_render(self, url: str, scrolls: int) -> dict:
+        self._start_browser()
+        return fetch_one(self.ctx, url, self.timeout_ms, scrolls, screenshot=self.screenshot)
 
     def fetch(self, url: str, scrolls: int = 1) -> dict:
+        self.robots.check(url)          # 擷取前的閘道：不允許 → RobotsBlockedError
         wait = random.uniform(*self.delay) - (time.monotonic() - self._last)
         if self._last and wait > 0:
             time.sleep(wait)
         try:
-            return fetch_one(self.ctx, url, self.timeout_ms, scrolls, screenshot=self.screenshot)
+            if self.backend == "auto":
+                from . import httpfetch
+                try:
+                    snap = httpfetch.fetch_http(url)
+                except Exception:
+                    snap = None         # 輕通道失敗（連線、編碼…）→ 交給渲染層重試
+                if snap is not None and not httpfetch.needs_render(snap):
+                    return snap
+            return self._fetch_render(url, scrolls)
         finally:
             self._last = time.monotonic()
 
     def fetch_photos(self, snap: dict) -> list[dict]:
         """取得 snapshot 裡的照片。優先使用瀏覽器渲染頁面時已經下載的圖片（不必再發請求）；
-        還沒載入的（lazy-load）才用同一個瀏覽器工作階段補抓。失敗或太小的略過。"""
+        還沒載入的（lazy-load）才用同一個瀏覽器工作階段補抓。失敗或太小的略過。
+        auto 模式下若還沒啟動瀏覽器（HTTP 輕通道就夠了），改用 urllib 下載。"""
         out = []
         loaded = snap.get("_images") or {}
         for url in (snap.get("images") or [])[: self.max_photos * 2]:
@@ -112,6 +151,11 @@ class BrowserFetcher:
                 data, mime = loaded[url]
                 if mime.startswith("image/") and MIN_PHOTO_BYTES <= len(data) <= MAX_PHOTO_BYTES:
                     out.append({"url": url, "data": data, "mime": mime})
+                continue
+            if self.ctx is None:
+                photo = self._fetch_photo_http(url, snap)
+                if photo:
+                    out.append(photo)
                 continue
             try:
                 resp = self.ctx.request.get(url, headers={"Referer": snap.get("final_url") or snap["url"]},
@@ -128,17 +172,40 @@ class BrowserFetcher:
                 continue
         return out
 
+    def _fetch_photo_http(self, url: str, snap: dict) -> dict | None:
+        """輕通道的照片下載（urllib）。失敗、不是圖片或太小／太大時回傳 None。"""
+        import urllib.request
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": self.robots.ua,
+                              "Referer": snap.get("final_url") or snap["url"]})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                mime = (resp.headers.get("content-type") or "").split(";")[0]
+                data = resp.read(MAX_PHOTO_BYTES + 1)
+            if not mime.startswith("image/") or not (MIN_PHOTO_BYTES <= len(data) <= MAX_PHOTO_BYTES):
+                return None
+            time.sleep(random.uniform(0.2, 0.6))
+            return {"url": url, "data": data, "mime": mime}
+        except Exception:
+            return None
+
 
 def fetch_many(urls: list[str], delay: tuple[float, float] = (3.0, 6.0), headless: bool = True,
-               timeout_ms: int = 45_000, screenshot: bool = True, photos: bool = True
+               timeout_ms: int = 45_000, screenshot: bool = True, photos: bool = True,
+               backend: str = "render", robots: RobotsGate | None = None
                ) -> tuple[list[tuple[dict, list[dict]]], list[dict]]:
-    """回傳 ([(snapshot, 照片清單)], 失敗清單)。單一網址失敗不會中斷整批。"""
+    """回傳 ([(snapshot, 照片清單)], 失敗清單)。單一網址失敗不會中斷整批。
+
+    robots.txt 不允許的網址記為 error='robots_disallowed'（不重試、不硬抓）。"""
     results, failed = [], []
-    with BrowserFetcher(delay, headless, timeout_ms, screenshot=screenshot) as f:
+    with BrowserFetcher(delay, headless, timeout_ms, screenshot=screenshot,
+                        backend=backend, robots=robots) as f:
         for url in urls:
             try:
                 snap = f.fetch(url)
                 results.append((snap, f.fetch_photos(snap) if photos else []))
+            except RobotsBlockedError as e:
+                failed.append({"url": url, "error": "robots_disallowed", "rule": e.rule})
             except Exception as e:
                 failed.append({"url": url, "error": f"fetch {type(e).__name__}: {e}"})
     return results, failed
