@@ -1,0 +1,478 @@
+"""SQLite 儲存層（schema 第 2 版）。
+
+兩個層級：
+  listing   銷售頁面：某平台上的一筆刊登（一個網址）
+  property  標的物：實體的房屋或土地。同一個標的物可以有多個銷售頁面
+
+資訊分三種來源保存，全部可以回溯：
+  1. 原始資料：頁面快照、截圖、照片（檔案，見 store.py），永不覆寫
+  2. 解析結果：listing.attrs（去重用的標準欄位）、listing.raw_attrs（頁面上所有「標籤：值」）
+  3. 屬性表 listing_attr：任何來源（parser、AI、人工）補充的欄位，附來源、模型、信心、依據
+
+表結構刻意和 PostgreSQL 相容；換成 PostGIS 時主要改空間索引。
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import store
+
+SCHEMA_VERSION = 2
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT);
+
+-- 每次擷取的原始頁面。內容存在檔案（path），這裡只存索引
+CREATE TABLE IF NOT EXISTS raw_page (
+    id              INTEGER PRIMARY KEY,
+    url             TEXT NOT NULL,
+    listing_id      INTEGER,
+    fetched_at      TEXT NOT NULL,
+    http_status     INTEGER,
+    path            TEXT,                       -- 相對於資料目錄
+    sha256          TEXT,
+    bytes           INTEGER,
+    screenshot_path TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_raw_listing ON raw_page(listing_id, fetched_at);
+
+-- 標的物
+CREATE TABLE IF NOT EXISTS property (
+    id            INTEGER PRIMARY KEY,
+    kind          TEXT,                         -- 住宅／土地／店面／辦公／廠房／車位／其他
+    city TEXT, district TEXT, road TEXT,
+    lat REAL, lng REAL,
+    building_type TEXT,
+    floor INTEGER, total_floors INTEGER,
+    built_year INTEGER,
+    building_ping REAL, main_ping REAL, balcony_ping REAL, public_ping REAL, land_ping REAL,
+    rooms INTEGER, halls INTEGER, baths INTEGER,
+    -- 生命週期（lifecycle.py 維護）
+    sale_status   TEXT,                         -- on_market／presumed_sold／NULL（沒有出售頁面）
+    rent_status   TEXT,                         -- on_market／presumed_rented／NULL
+    status_since  TEXT,
+    primary_listing_id INTEGER,                 -- 主要銷售頁面：仍在刊登中、最新刊登的那一個
+    primary_url   TEXT,
+    updated_at    TEXT
+);
+
+-- 銷售頁面
+CREATE TABLE IF NOT EXISTS listing (
+    id            INTEGER PRIMARY KEY,
+    source        TEXT NOT NULL,
+    source_id     TEXT NOT NULL,
+    listing_type  TEXT NOT NULL,                -- sale / rent
+    kind          TEXT,
+    url           TEXT,
+    title         TEXT,
+    description   TEXT,
+    agency        TEXT,
+    posted_at     TEXT,                         -- 頁面上的刊登或更新日期（有的話）
+    property_id   INTEGER REFERENCES property(id),
+    match_score   REAL,
+    attrs         TEXT NOT NULL,                -- JSON：標準欄位（去重與搜尋用）
+    raw_attrs     TEXT,                         -- JSON：頁面上所有「標籤：值」，原樣保存
+    first_seen    TEXT, last_seen TEXT,
+    is_active     INTEGER DEFAULT 1,
+    gone_at       TEXT, gone_reason TEXT,
+    UNIQUE (source, source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_listing_property ON listing(property_id);
+CREATE INDEX IF NOT EXISTS idx_listing_url ON listing(url);
+
+-- 價格歷史：每次擷取一筆
+CREATE TABLE IF NOT EXISTS listing_snapshot (
+    id          INTEGER PRIMARY KEY,
+    listing_id  INTEGER NOT NULL REFERENCES listing(id),
+    fetched_at  TEXT NOT NULL,
+    price       INTEGER,                        -- 出售總價或月租，單位：元
+    deposit     INTEGER,
+    extra       TEXT,
+    raw_page_id INTEGER REFERENCES raw_page(id)
+);
+CREATE INDEX IF NOT EXISTS idx_snapshot_listing ON listing_snapshot(listing_id, fetched_at);
+
+-- 彈性屬性：parser、AI、人工都可以補充；同一頁面同一個鍵、同一個來源只保留最新一筆
+CREATE TABLE IF NOT EXISTS listing_attr (
+    id          INTEGER PRIMARY KEY,
+    listing_id  INTEGER NOT NULL REFERENCES listing(id),
+    key         TEXT NOT NULL,                  -- 例如「管理費」「廁所開窗」「使用分區」
+    value       TEXT,
+    num         REAL,                           -- 值裡的數字（可以做大小比較）
+    unit        TEXT,
+    source      TEXT NOT NULL,                  -- parser / ai / manual
+    model       TEXT,                           -- AI 模型名稱，或判定者
+    raw_page_id INTEGER,                        -- 依據哪一份快照
+    confidence  REAL,
+    evidence    TEXT,                           -- 原文依據
+    created_at  TEXT,
+    UNIQUE (listing_id, key, source)
+);
+CREATE INDEX IF NOT EXISTS idx_attr_key ON listing_attr(key, num);
+
+-- 照片：檔案依內容雜湊去重
+CREATE TABLE IF NOT EXISTS photo (
+    id         INTEGER PRIMARY KEY,
+    sha256     TEXT UNIQUE NOT NULL,
+    path       TEXT NOT NULL,
+    bytes      INTEGER, mime TEXT, width INTEGER, height INTEGER,
+    dhash      TEXT,                            -- 感知雜湊：比對不同平台重新壓縮過的同一張照片
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS listing_photo (
+    listing_id  INTEGER NOT NULL REFERENCES listing(id),
+    photo_id    INTEGER NOT NULL REFERENCES photo(id),
+    url         TEXT,
+    position    INTEGER,
+    raw_page_id INTEGER,
+    PRIMARY KEY (listing_id, photo_id)
+);
+CREATE INDEX IF NOT EXISTS idx_photo_dhash ON photo(dhash);
+
+-- 標的物事件：主要網址替換、推定成交、重新上架、價格變動……
+CREATE TABLE IF NOT EXISTS property_event (
+    id          INTEGER PRIMARY KEY,
+    property_id INTEGER NOT NULL,
+    at          TEXT NOT NULL,
+    type        TEXT NOT NULL,
+    listing_id  INTEGER,
+    detail      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_event_property ON property_event(property_id, at);
+CREATE INDEX IF NOT EXISTS idx_event_at ON property_event(at);
+
+-- 全文：標題、說明、所有屬性、頁面文字（給 search --text 使用）
+CREATE TABLE IF NOT EXISTS listing_doc (listing_id INTEGER PRIMARY KEY, text TEXT);
+
+-- 需求：儲存的搜尋條件
+CREATE TABLE IF NOT EXISTS need (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT UNIQUE NOT NULL,
+    args        TEXT NOT NULL,                  -- JSON：search 參數
+    note        TEXT,
+    created_at  TEXT, last_run_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS match_pair (
+    a INTEGER NOT NULL, b INTEGER NOT NULL, score REAL NOT NULL, detail TEXT,
+    PRIMARY KEY (a, b)
+);
+CREATE TABLE IF NOT EXISTS match_decision (
+    a INTEGER NOT NULL, b INTEGER NOT NULL,
+    same INTEGER NOT NULL, note TEXT, decided_at TEXT,
+    PRIMARY KEY (a, b)
+);
+
+-- 定時擷取（crawl.py）
+CREATE TABLE IF NOT EXISTS crawl_queue (
+    url TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'detail', seed_id INTEGER,
+    priority INTEGER NOT NULL DEFAULT 5,
+    status TEXT NOT NULL DEFAULT 'pending',     -- pending / done / failed / suspect / gone
+    attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+    added_at TEXT, last_attempt_at TEXT, next_attempt_at TEXT, done_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_queue_pick ON crawl_queue(status, priority, added_at);
+CREATE TABLE IF NOT EXISTS crawl_seed (
+    id INTEGER PRIMARY KEY, url_template TEXT UNIQUE NOT NULL, pages INTEGER NOT NULL DEFAULT 1,
+    every_hours REAL NOT NULL DEFAULT 24, enabled INTEGER NOT NULL DEFAULT 1, last_run_at TEXT, note TEXT
+);
+CREATE TABLE IF NOT EXISTS crawl_run (
+    id INTEGER PRIMARY KEY, started_at TEXT, finished_at TEXT, status TEXT,
+    pages_ok INTEGER DEFAULT 0, pages_failed INTEGER DEFAULT 0, discovered INTEGER DEFAULT 0,
+    new_listings INTEGER DEFAULT 0, price_changes INTEGER DEFAULT 0, gone INTEGER DEFAULT 0,
+    photos INTEGER DEFAULT 0, note TEXT
+);
+CREATE TABLE IF NOT EXISTS crawl_state (key TEXT PRIMARY KEY, value TEXT);
+
+CREATE INDEX IF NOT EXISTS idx_property_road ON property(district, road);
+CREATE INDEX IF NOT EXISTS idx_property_latlng ON property(lat, lng);
+CREATE INDEX IF NOT EXISTS idx_property_status ON property(sale_status, rent_status);
+"""
+
+RTREE_SQL = """CREATE VIRTUAL TABLE IF NOT EXISTS property_rtree
+               USING rtree(id, min_lat, max_lat, min_lng, max_lng)"""
+FTS_SQL = """CREATE VIRTUAL TABLE IF NOT EXISTS listing_fts USING fts5(text, tokenize='trigram')"""
+
+# 這些標準欄位存在 listing.attrs，供去重、合併標的物與搜尋使用
+ATTR_KEYS = [
+    "building_ping", "main_ping", "balcony_ping", "public_ping", "land_ping",
+    "rooms", "halls", "baths", "floor", "total_floors", "built_year",
+    "building_type", "usage", "parking", "city", "district", "road", "coords", "unit_price",
+]
+
+DOC_TEXT_LIMIT = 30_000   # 頁面文字放進全文索引的上限（完整內容仍在快照檔）
+
+
+class HouseConn(sqlite3.Connection):
+    """多帶一個 data_dir：快照、截圖、照片的存放目錄。"""
+    data_dir: Path
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class SchemaVersionError(RuntimeError):
+    pass
+
+
+def _check_version(conn) -> None:
+    """舊版（1.x）資料庫的結構不同（快照存在資料表裡、沒有標的物狀態），不能直接沿用。"""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "raw_page" in tables:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(raw_page)")}
+        if "listing_id" not in cols:
+            raise SchemaVersionError(
+                "這是 housedb 第 1 版的資料庫，結構和第 2 版不相容。"
+                "請改用新的資料庫路徑（--db），再用 fetch 或 crawl 重新擷取；舊檔案可以保留備查。")
+
+
+def connect(path: str, data_dir: str | None = None) -> HouseConn:
+    if path != ":memory:":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, factory=HouseConn)
+    conn.row_factory = sqlite3.Row
+    _check_version(conn)
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL") if path != ":memory:" else None
+    conn.executescript(SCHEMA)
+    for sql in (RTREE_SQL, FTS_SQL):
+        try:
+            conn.execute(sql)
+        except sqlite3.OperationalError:
+            pass  # 沒有 R*Tree 或 FTS5 模組時自動改用退路
+    conn.execute("INSERT OR IGNORE INTO schema_meta VALUES ('version', ?)", (str(SCHEMA_VERSION),))
+    if data_dir:
+        conn.data_dir = Path(data_dir).expanduser()
+    elif path == ":memory:":
+        conn.data_dir = Path(tempfile.mkdtemp(prefix="housedb_"))
+    else:
+        conn.data_dir = Path(path).expanduser().resolve().parent
+    conn.data_dir.mkdir(parents=True, exist_ok=True)
+    conn.commit()
+    return conn
+
+
+def _has_table(conn, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (name,)).fetchone() is not None
+
+
+def has_rtree(conn) -> bool:
+    return _has_table(conn, "property_rtree")
+
+
+def has_fts(conn) -> bool:
+    return _has_table(conn, "listing_fts")
+
+
+# ------------------------------------------------------------------ 空間索引
+
+def rebuild_spatial_index(conn) -> int:
+    if not has_rtree(conn):
+        return 0
+    conn.execute("DELETE FROM property_rtree")
+    cur = conn.execute(
+        """INSERT INTO property_rtree (id, min_lat, max_lat, min_lng, max_lng)
+           SELECT id, lat, lat, lng, lng FROM property WHERE lat IS NOT NULL AND lng IS NOT NULL""")
+    return cur.rowcount
+
+
+def properties_in_bbox(conn, lat0: float, lat1: float, lng0: float, lng1: float) -> list[int]:
+    if has_rtree(conn):
+        sql = """SELECT id FROM property_rtree
+                 WHERE min_lat >= ? AND max_lat <= ? AND min_lng >= ? AND max_lng <= ?"""
+    else:
+        sql = "SELECT id FROM property WHERE lat >= ? AND lat <= ? AND lng >= ? AND lng <= ?"
+    return [r[0] for r in conn.execute(sql, (lat0, lat1, lng0, lng1))]
+
+
+# ------------------------------------------------------------------ 原始頁面
+
+def save_raw(conn, snap: dict, listing_id: int | None = None) -> int:
+    """保存一份原始頁面：快照與截圖寫成檔案，資料庫記錄索引。"""
+    snap, shot = store.split_binary(snap)
+    fetched_at = snap.get("fetched_at") or now()
+    rid = conn.execute(
+        "INSERT INTO raw_page (url, listing_id, fetched_at, http_status) VALUES (?,?,?,?)",
+        (snap["url"], listing_id, fetched_at, snap.get("status"))).lastrowid
+    path, sha, size = store.save_snapshot(conn.data_dir, rid, snap)
+    shot_path = store.save_screenshot(conn.data_dir, rid, fetched_at, shot) if shot else None
+    conn.execute("UPDATE raw_page SET path=?, sha256=?, bytes=?, screenshot_path=? WHERE id=?",
+                 (path, sha, size, shot_path, rid))
+    return rid
+
+
+def load_raw(conn, raw_id: int) -> dict:
+    r = conn.execute("SELECT path FROM raw_page WHERE id = ?", (raw_id,)).fetchone()
+    if not r or not r["path"]:
+        raise KeyError(f"raw_page #{raw_id} 不存在")
+    return store.load_snapshot(conn.data_dir, r["path"])
+
+
+def latest_raw_id(conn, listing_id: int) -> int | None:
+    r = conn.execute("SELECT id FROM raw_page WHERE listing_id=? ORDER BY fetched_at DESC, id DESC LIMIT 1",
+                     (listing_id,)).fetchone()
+    return r[0] if r else None
+
+
+# ------------------------------------------------------------------ 銷售頁面
+
+def upsert_listing(conn, d: dict, fetched_at: str, raw_page_id: int | None) -> int:
+    attrs = json.dumps({k: d.get(k) for k in ATTR_KEYS}, ensure_ascii=False)
+    raw_attrs = json.dumps(d.get("raw_attrs") or {}, ensure_ascii=False)
+    row = conn.execute("SELECT id FROM listing WHERE source = ? AND source_id = ?",
+                       (d["source"], d["source_id"])).fetchone()
+    cols = dict(url=d["url"], title=d.get("title"), description=d.get("description"), agency=d.get("agency"),
+                listing_type=d["listing_type"], kind=d.get("kind"), posted_at=d.get("posted_at"),
+                attrs=attrs, raw_attrs=raw_attrs)
+    if row:
+        lid = row["id"]
+        conn.execute(
+            f"UPDATE listing SET {', '.join(k + '=?' for k in cols)}, last_seen=?, is_active=1, "
+            "gone_at=NULL, gone_reason=NULL WHERE id=?", [*cols.values(), fetched_at, lid])
+    else:
+        lid = conn.execute(
+            f"INSERT INTO listing (source, source_id, {', '.join(cols)}, first_seen, last_seen) "
+            f"VALUES (?, ?, {', '.join('?' * len(cols))}, ?, ?)",
+            [d["source"], d["source_id"], *cols.values(), fetched_at, fetched_at]).lastrowid
+    conn.execute(
+        """INSERT INTO listing_snapshot (listing_id, fetched_at, price, deposit, extra, raw_page_id)
+           VALUES (?,?,?,?,?,?)""",
+        (lid, fetched_at, d.get("price"), d.get("deposit"), json.dumps(d.get("extra") or {}, ensure_ascii=False),
+         raw_page_id))
+    if raw_page_id:
+        conn.execute("UPDATE raw_page SET listing_id=? WHERE id=?", (lid, raw_page_id))
+    # parser 抽到的「標籤：值」也寫進屬性表，和 AI、人工補充的屬性用同一種方式搜尋
+    for key, value in (d.get("raw_attrs") or {}).items():
+        set_attr(conn, lid, key, value, source="parser", raw_page_id=raw_page_id, commit=False)
+    refresh_doc(conn, lid, page_text=d.get("_text"))
+    return lid
+
+
+def mark_gone(conn, listing_id: int, at: str, reason: str) -> None:
+    conn.execute("UPDATE listing SET is_active=0, gone_at=?, gone_reason=? WHERE id=?",
+                 (at, reason, listing_id))
+
+
+# ------------------------------------------------------------------ 屬性
+
+_NUM_RE = re.compile(r"-?\d+(?:,\d{3})*(?:\.\d+)?")
+
+
+def parse_num(value) -> tuple[float | None, str | None]:
+    """從值裡取出第一個數字與單位，例如「3,500元/月」→ (3500, '元/月')；「1.2萬」→ (12000, '元')。"""
+    if value is None:
+        return None, None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value), None
+    s = str(value).translate(str.maketrans("０１２３４５６７８９．，", "0123456789.,"))
+    m = _NUM_RE.search(s)
+    if not m:
+        return None, None
+    n = float(m.group().replace(",", ""))
+    rest = s[m.end():].strip()
+    if rest.startswith("萬"):
+        return n * 10_000, "元" + rest[1:].strip()
+    if rest.startswith("億"):
+        return n * 100_000_000, "元" + rest[1:].strip()
+    unit = re.match(r"[^\s，,。；;（(]{1,6}", rest)
+    return n, unit.group() if unit else None
+
+
+def norm_key(key: str) -> str:
+    return re.sub(r"[\s:：]+", "", str(key).translate(str.maketrans("（）", "()")))[:60]
+
+
+def set_attr(conn, listing_id: int, key: str, value, *, source: str, model: str | None = None,
+             raw_page_id: int | None = None, confidence: float | None = None,
+             evidence: str | None = None, unit: str | None = None, commit: bool = True) -> None:
+    key = norm_key(key)
+    if not key:
+        return
+    num, parsed_unit = parse_num(value)
+    conn.execute(
+        """INSERT INTO listing_attr (listing_id, key, value, num, unit, source, model, raw_page_id,
+                                     confidence, evidence, created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(listing_id, key, source) DO UPDATE SET value=excluded.value, num=excluded.num,
+               unit=excluded.unit, model=excluded.model, raw_page_id=excluded.raw_page_id,
+               confidence=excluded.confidence, evidence=excluded.evidence, created_at=excluded.created_at""",
+        (listing_id, key, None if value is None else str(value), num, unit or parsed_unit, source, model,
+         raw_page_id, confidence, evidence, now()))
+    if commit:
+        refresh_doc(conn, listing_id)
+        conn.commit()
+
+
+def listing_attrs(conn, listing_id: int) -> list[dict]:
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM listing_attr WHERE listing_id=? ORDER BY key, source", (listing_id,))]
+
+
+# ------------------------------------------------------------------ 全文
+
+def refresh_doc(conn, listing_id: int, page_text: str | None = None) -> None:
+    """重建一筆銷售頁面的全文：標題、說明、所有屬性，加上頁面文字。"""
+    r = conn.execute("SELECT title, description, agency FROM listing WHERE id=?", (listing_id,)).fetchone()
+    if r is None:
+        return
+    if page_text is None:
+        old = conn.execute("SELECT text FROM listing_doc WHERE listing_id=?", (listing_id,)).fetchone()
+        page_text = old[0].split("\n\n---page---\n", 1)[1] if old and "\n\n---page---\n" in old[0] else ""
+    attrs = "\n".join(f"{a['key']}：{a['value']}" for a in conn.execute(
+        "SELECT key, value FROM listing_attr WHERE listing_id=?", (listing_id,)))
+    head = "\n".join(filter(None, [r["title"], r["description"], r["agency"], attrs]))
+    text = head + "\n\n---page---\n" + (page_text or "")[:DOC_TEXT_LIMIT]
+    conn.execute("INSERT OR REPLACE INTO listing_doc (listing_id, text) VALUES (?,?)", (listing_id, text))
+    if has_fts(conn):
+        conn.execute("DELETE FROM listing_fts WHERE rowid=?", (listing_id,))
+        conn.execute("INSERT INTO listing_fts (rowid, text) VALUES (?,?)", (listing_id, text))
+
+
+# ------------------------------------------------------------------ 照片
+
+def add_photos(conn, listing_id: int, photos: list[dict], raw_page_id: int | None) -> int:
+    """photos：[{url, data, mime}]。回傳新增的照片關聯數。"""
+    n = 0
+    for pos, p in enumerate(photos):
+        info = store.save_photo(conn.data_dir, p["data"], p.get("mime"))
+        conn.execute(
+            """INSERT OR IGNORE INTO photo (sha256, path, bytes, mime, width, height, dhash, created_at)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (info["sha256"], info["path"], info["bytes"], info["mime"], info["width"], info["height"],
+             info["dhash"], now()))
+        pid = conn.execute("SELECT id FROM photo WHERE sha256=?", (info["sha256"],)).fetchone()[0]
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO listing_photo (listing_id, photo_id, url, position, raw_page_id) VALUES (?,?,?,?,?)",
+            (listing_id, pid, p.get("url"), pos, raw_page_id))
+        n += cur.rowcount
+    return n
+
+
+# ------------------------------------------------------------------ 載入（去重用）
+
+def load_listings(conn) -> list[dict]:
+    rows = conn.execute(
+        """SELECT l.*, s.price AS latest_price
+           FROM listing l
+           LEFT JOIN listing_snapshot s ON s.id = (
+               SELECT id FROM listing_snapshot WHERE listing_id = l.id
+               ORDER BY fetched_at DESC, id DESC LIMIT 1)""").fetchall()
+    photos: dict[int, list[tuple[str, str | None]]] = {}
+    for lid, sha, dh in conn.execute(
+            "SELECT lp.listing_id, p.sha256, p.dhash FROM listing_photo lp JOIN photo p ON p.id = lp.photo_id"):
+        photos.setdefault(lid, []).append((sha, dh))
+    out = []
+    for r in rows:
+        d = dict(r)
+        d.update(json.loads(d.pop("attrs")))
+        d.pop("raw_attrs", None)
+        d["coords"] = [tuple(c) for c in d.get("coords") or []]
+        d["photos"] = photos.get(d["id"], [])
+        out.append(d)
+    return out

@@ -1,0 +1,20 @@
+# housedb 決定紀錄
+
+## 2026-12-04 第 0 階段決定（Ed 12-04 已同意 1/2/3/5；第 1 階段擷取量待批）
+1. 落點：本機 WSL；DB 與原始資料 `/mnt/d/h-data/housedb`（待批→已同意）。理由：Hermes/gateway 與排程都在這台；>30MB 資料上 D 碟為既有慣例。
+2. Repo：`edwei-2021/hermes-housedb`，私人（Ed 12-04 確認；同日依指示建立）。
+3. 每日摘要 → TG 群「購買物品及房地產諮詢」(-1004465846558)（Ed 12-04 指定）。
+4. robots.txt 閘道：預設開啟（Ed 12-04 批准）。行為修正：發現目標路徑可能違反 robots → **暫停該來源、先向 Ed 說明（哪條規則、影響哪些網址、替代做法），等 Ed 決定是否遵守**；等待期間不抓該來源。Ed 的准駁記錄進本檔與事件紀錄。註：本條為 Ed 12-04 對 brief 1.3.1「任何情況不可違反」的明確修正（決定權保留給他）；robots 允許不等於網站 ToS 允許，風險註明。
+5. 第 1 階段擷取量 ~100 頁（591/信義各 ~50）、間隔 3–6 秒：待 Ed 核准後開跑。
+6. 其他沿用原型：3.1 A(Playwright)、3.2 gzip 快照＋截圖＋照片 hash 去重、3.3 A+B+D、3.4 屬性表、3.5 ai prepare/attr set 為主、3.6 規則計分＋人工判定、3.7 原型生命週期、3.8 SQLite 搜尋全套、3.9 SQLite＋本機檔、3.10 Hermes cron --no-agent＋每日 agent、3.11 六 skill。
+
+## robots.txt 實測（2026-12-04 01:11，僅讀規則檔）
+- www/sale/land.591.com.tw：只 `User-agent: YandexBot → Disallow: /`；其他爬蟲全放行。
+- www.sinyi.com.tw：`User-agent: * → Allow: /`；Disallow 僅 `/sidredirect`、`/businesscard`（後端轉址與經紀人名片頁——後者屬 1.3.2 禁存的個資頁，本來就不會抓）。另提供官方 sitemap 清單（buy_1.xml 等），可作合法列表發現管道。
+- 結論：現行範圍（物件頁＋搜尋列表頁）兩家皆允許，閘道對第 1 階段零阻礙；閘道價值在未來加來源或網站改規則時自動停並回報。
+
+## 待辦（開工後）
+- [ ] 591 parser 擴充 land.591.com.tw 土地 URL
+- [ ] fetch/crawl 加 robots 閘道（24h 快取、Disallow→跳過＋回報）
+- [ ] 通知投遞依本環境慣例（tgwrap/hermes send）
+- [ ] 第 4 階段 repo 建立與 CI

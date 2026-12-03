@@ -1,0 +1,28 @@
+# 擷取下來的資料：可能受網站服務條款限制，也可能含個資，不要提交
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.crawl.lock
+snapshots/
+screenshots/
+media/
+exports/
+*.csv
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# 編輯器與系統
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Hermes 的本機覆寫設定
+AGENTS.override.md

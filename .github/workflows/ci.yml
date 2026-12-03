@@ -1,0 +1,37 @@
+# 每次 push 與 pull request 時執行：skill 格式檢查、shell 語法檢查、全部測試（含 Chromium 整合測試）
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安裝套件
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r skills/real-estate/listing-db-pipeline/scripts/requirements.txt pyyaml
+          python -m playwright install --with-deps chromium
+
+      - name: 檢查 SKILL.md
+        run: python tools/validate_skills.py skills/real-estate
+
+      - name: 檢查 shell 語法
+        run: |
+          bash -n install.sh
+          bash -n skills/real-estate/listing-crawl-scheduler/scripts/housedb-crawl.sh
+
+      - name: 測試
+        run: python -m pytest -q skills/real-estate/listing-db-pipeline/scripts/tests
+
+      - name: 效能抽查（1 萬筆）
+        run: python skills/real-estate/listing-db-pipeline/scripts/benchmark.py 10000
