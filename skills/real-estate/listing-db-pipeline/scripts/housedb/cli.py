@@ -645,6 +645,25 @@ def cmd_attr(conn, args):
     return 0
 
 
+def cmd_cleanup_attrs(conn, args):
+    """回填清除：把白名單外的 parser 導覽雜訊屬性刪掉（Ed 2026-12-04 決定）。"""
+    keys = sorted(db.PARSER_KEYS)
+    ph = ",".join("?" * len(keys))
+    where = f"source='parser' AND key NOT IN ({ph})"
+    if args.dry_run:
+        n = conn.execute(f"SELECT COUNT(*) FROM listing_attr WHERE {where}", keys).fetchone()[0]
+        emit({"would_delete": n}, f"將清除 {n} 筆白名單外 parser 屬性（--dry-run 未動手）")
+        return 0
+    ids = [r[0] for r in conn.execute(f"SELECT DISTINCT listing_id FROM listing_attr WHERE {where}", keys)]
+    n = conn.execute(f"DELETE FROM listing_attr WHERE {where}", keys).rowcount
+    for lid in ids:
+        db.refresh_doc(conn, lid)
+    conn.commit()
+    emit({"deleted": n, "listings_touched": len(ids)},
+         f"已清除 {n} 筆白名單外 parser 屬性，重建 {len(ids)} 個銷售頁面的搜尋索引")
+    return 0
+
+
 def cmd_ai(conn, args):
     fields = [f.strip() for f in args.fields.split(",")] if getattr(args, "fields", None) else None
     if args.action == "prepare":
@@ -889,6 +908,9 @@ def build_parser() -> argparse.ArgumentParser:
     q = as_.add_parser("delete"); q.add_argument("listing", type=int); q.add_argument("key")
     q.add_argument("--source", choices=["manual", "ai", "parser"], default="manual")
 
+    p = sub.add_parser("cleanup-attrs", help="回填清除白名單外的 parser 導覽雜訊屬性")
+    p.add_argument("--dry-run", action="store_true")
+
     p = sub.add_parser("ai", help="AI 重新解析快照")
     ais = p.add_subparsers(dest="action", required=True)
     q = ais.add_parser("prepare"); q.add_argument("listing", type=int); q.add_argument("--fields")
@@ -930,7 +952,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 HANDLERS = {"fetch": cmd_fetch, "ingest": cmd_ingest, "inspect": cmd_inspect, "reparse": cmd_reparse,
-            "compact": cmd_compact,
+            "compact": cmd_compact, "cleanup-attrs": cmd_cleanup_attrs,
             "snapshot": cmd_snapshot, "dedupe": cmd_dedupe, "show": cmd_show, "events": cmd_events, "gone": cmd_gone,
             "review": cmd_review, "label": cmd_label, "decisions": cmd_decisions, "report": cmd_report,
             "search": cmd_search, "need": cmd_need, "attr": cmd_attr, "ai": cmd_ai, "queue": cmd_queue,

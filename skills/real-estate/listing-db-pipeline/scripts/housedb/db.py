@@ -401,12 +401,33 @@ def norm_key(key: str) -> str:
     return re.sub(r"[\s:：]+", "", str(key).translate(str.maketrans("（）", "()")))[:60]
 
 
+# parser 自動欄位的白名單（Ed 2026-12-04 決定：欄位白名單＋既有庫回填清除）。
+# 591/信義頁面底部的導覽與頁尾（客戶服務、房貸試算、北歐風…）會被「標籤：值」
+# 啟發式誤當成欄位；只有列在這裡的欄名才會以 source='parser' 入庫。
+# AI 與人工欄位不受限制。
+PARSER_KEYS = {norm_key(k) for k in (
+    "總價 售價 單價 租金 月租 押金 管理費 車位 車位價格 車位類型 車位坪數 停車空間".split()
+    + "建坪 權狀坪數 主建物 附屬建物 陽台 公設 公設比 共有部分 共有部份 地坪 土地坪數 雨遮".split()
+    + "格局 樓層 總樓層 本層樓數 屋齡 型態 類型 建物型態 用途 法定用途 謄本用途 現況 屋況特色".split()
+    + "裝潢程度 建物朝向 大門朝向 落地窗朝向 朝向 座向 建物結構 外牆建材 該層戶數 警衛管理 電梯 電梯數量".split()
+    + "使用分區 地目 土地種類 臨路寬 面寬 縱深 容積率 建蔽率 社區 社區名稱 學區 地址 地段 位置".split()
+    + "刊登日期 更新日期 上架日期 有效期 刊登期間 最短租期 可養寵物 可開伙 身分要求 性別要求".split()
+    + "家具 設備 電梯 帶租約 邊間 暗房 加蓋 目前開價 參考月付 參考貸率 實價登錄 房貸 銀行貸款 銀行".split()
+    + "土地持分 持分 權狀持分 登記情況 缴稅義務 繳稅義務 付款情况 付款情況 新成屋 中古屋 公寓 電梯大樓 華廈 別墅".split()
+    + "土地單價 建物單價 建坪單價 地坪單價 每坪單價 每樓單價 總坪數 登記坪數 實際坪數 使用面積 面積 分割".split()
+    + "素地 耕地 建地 建築用地 生活機能 週邊機能 周边機能 交通 捷運 距離 房屋介紹 建築/代銷公司 代銷公司".split()
+    + "營造公司 建商 交屋時間 進駐時間 完工時間 房屋編號 建號 地段號".split()
+)}
+
+
 def set_attr(conn, listing_id: int, key: str, value, *, source: str, model: str | None = None,
              raw_page_id: int | None = None, confidence: float | None = None,
              evidence: str | None = None, unit: str | None = None, commit: bool = True) -> None:
     key = norm_key(key)
     if not key:
         return
+    if source == "parser" and key not in PARSER_KEYS:
+        return  # 白名單外（導覽/頁尾雜訊）不入庫
     num, parsed_unit = parse_num(value)
     conn.execute(
         """INSERT INTO listing_attr (listing_id, key, value, num, unit, source, model, raw_page_id,
