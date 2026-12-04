@@ -31,8 +31,9 @@ LABELS = {
 }
 
 
-DETAIL_RE = (r"https://(?:sale\.591\.com\.tw/home/house/detail/\d+/\d+\.html"
-             r"|rent\.591\.com\.tw/(?:home/)?\d+)$")
+DETAIL_RE = (r"https://(?:sale\.591\.com\.tw/(?:home/house/detail/\d+/\d+\.html|detail/\w+/\d+-\d+)"
+             r"|rent\.591\.com\.tw/(?:home/)?\d+"
+             r"|land\.591\.com\.tw/sale/\d+)$")
 
 
 @register("591", lambda u: "591.com.tw" in u, LABELS, DETAIL_RE)
@@ -42,11 +43,16 @@ def parse(snap: dict) -> dict:
     meta = snap.get("meta", {})
     d = empty_listing()
     d["source"], d["url"] = "591", url
-    m = re.search(r"/detail/\d+/(\d+)\.html", url) or re.search(r"rent\.591\.com\.tw/(?:home/)?(\d+)", url)
+    m = (re.search(r"/detail/\d+/(\d+)\.html", url)
+         or re.search(r"sale\.591\.com\.tw/detail/\w+/\d+-(\d+)", url)
+         or re.search(r"land\.591\.com\.tw/sale/(\d+)", url)
+         or re.search(r"rent\.591\.com\.tw/(?:home/)?(\d+)", url))
     d["source_id"] = m.group(1) if m else url
     d["listing_type"] = "rent" if "rent.591" in url else "sale"
     d["title"] = meta.get("og:title") or snap.get("title")
     fill_common(d, text, LABELS, snap)
+    if "land.591" in url:
+        d["kind"] = "土地"
 
     desc = N.clean(meta.get("description") or meta.get("og:description") or "")
     if d["price"] is None and d["listing_type"] == "sale":
