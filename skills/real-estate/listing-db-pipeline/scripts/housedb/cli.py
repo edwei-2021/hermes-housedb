@@ -543,6 +543,8 @@ def add_search_args(p: argparse.ArgumentParser) -> None:
     g.add_argument("--status", choices=list(query.STATUSES), default="on_market",
                    help="on_market（預設）／presumed_sold／presumed_rented／any")
     g.add_argument("--multi-listing", action="store_true", help="只看有多個銷售頁面的標的物")
+    g.add_argument("--all-duplicates", action="store_true", dest="all_duplicates",
+                   help="連 duplicated≠0 的重複紀錄一起列（預設跳過）")
     g = p.add_argument_group("內容")
     g.add_argument("--text", action="append", help="全文關鍵字（可重複；空白分隔的每個詞都要出現）")
     g.add_argument("--attr", action="append", help="屬性條件，例如「車位」「管理費<=3000」「使用分區=住」（可重複）")
@@ -559,7 +561,8 @@ def search_kwargs(args) -> dict:
               min_rooms=args.min_rooms, max_rooms=args.max_rooms, built_after=args.built_after,
               listing_type=lt, min_price=query.parse_price_arg(args.min_price, lt),
               max_price=query.parse_price_arg(args.max_price, lt), multi_listing=args.multi_listing,
-              text=args.text, attrs=args.attr, status=args.status, sort=args.sort, limit=args.limit)
+              text=args.text, attrs=args.attr, status=args.status, sort=args.sort, limit=args.limit,
+              include_duplicates=args.all_duplicates)
     return kw
 
 
@@ -826,6 +829,11 @@ def cmd_changes(conn, args):
              f"待審核配對 {r['needs_review']} 組、解析失敗 {r['parser_failed']} 筆、佇列待抓 {r['queue_pending']:,} 筆"]
     if r["cooldown_until"]:
         lines.append(f"目前冷卻中，到 {_tw(r['cooldown_until'])}（台北時間）")
+    n_dup = conn.execute("SELECT COUNT(*) FROM property WHERE duplicated <> 0").fetchone()[0]
+    n_gone = conn.execute("SELECT COUNT(*) FROM listing WHERE gone_at IS NOT NULL").fetchone()[0]
+    if n_dup or n_gone:
+        lines.append(f"庫中保留：重複紀錄 {n_dup} 筆、下架網址紀錄 {n_gone} 筆（軟去重，一律不刪）；"
+                     "若要設定清除的時間與區域，告訴 H 即可")
     for e in r["events"][:20]:
         lines.append(f"  {EVENT_LABEL.get(e['type'], e['type'])} 標的物 #{e['property_id']}：{_event_text(e)}")
     for x in r["price_changes"][:20]:

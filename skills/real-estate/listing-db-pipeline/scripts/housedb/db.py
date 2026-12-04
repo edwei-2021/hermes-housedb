@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS property (
     status_since  TEXT,
     primary_listing_id INTEGER,                 -- 主要銷售頁面：仍在刊登中、最新刊登的那一個
     primary_url   TEXT,
+    duplicated    INTEGER NOT NULL DEFAULT 0,   -- 0=主要紀錄；N=重複，指向主要紀錄 id（Ed 2026-12-04：重複不刪，只標記）
     updated_at    TEXT
 );
 
@@ -76,6 +77,7 @@ CREATE TABLE IF NOT EXISTS listing (
     posted_at     TEXT,                         -- 頁面上的刊登或更新日期（有的話）
     property_id   INTEGER REFERENCES property(id),
     match_score   REAL,
+    duplicated    INTEGER NOT NULL DEFAULT 0,   -- 0=該標的物的主要刊登；N=重複刊登，指向主要刊登 id
     attrs         TEXT NOT NULL,                -- JSON：標準欄位（去重與搜尋用）
     raw_attrs     TEXT,                         -- JSON：頁面上所有「標籤：值」，原樣保存
     first_seen    TEXT, last_seen TEXT,
@@ -216,6 +218,11 @@ def _migrate(conn) -> None:
     pcols = {r[1] for r in conn.execute("PRAGMA table_info(photo)")}
     if "stored" not in pcols:      # 1=檔案落盤（封面照）；0=只留雜湊與中繼資料，檔案不落地
         conn.execute("ALTER TABLE photo ADD COLUMN stored INTEGER NOT NULL DEFAULT 1")
+    if "duplicated" not in cols:   # Ed 2026-12-04：軟去重，重複紀錄一律保留並指向主要紀錄
+        conn.execute("ALTER TABLE property ADD COLUMN duplicated INTEGER NOT NULL DEFAULT 0")
+    lcols = {r[1] for r in conn.execute("PRAGMA table_info(listing)")}
+    if "duplicated" not in lcols:
+        conn.execute("ALTER TABLE listing ADD COLUMN duplicated INTEGER NOT NULL DEFAULT 0")
 
 DOC_TEXT_LIMIT = 30_000   # 頁面文字放進全文索引的上限（完整內容仍在快照檔）
 
@@ -251,6 +258,7 @@ def connect(path: str, data_dir: str | None = None) -> HouseConn:
     conn.row_factory = sqlite3.Row
     _check_version(conn)
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 30000")   # 背景擷取輪進行中也能寫入（等待而非報 locked）
     conn.execute("PRAGMA journal_mode = WAL") if path != ":memory:" else None
     conn.executescript(SCHEMA)
     _migrate(conn)          # 舊檔缺 area_basis 等欄位時補上（冪等）

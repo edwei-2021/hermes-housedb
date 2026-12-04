@@ -336,11 +336,14 @@ def run(conn: sqlite3.Connection, listings: list[dict], at: str | None = None) -
         cols = list(merged)
         if existing:
             pid = existing[0]
-            # 多個舊標的物合併成一個：事件紀錄一起搬過來
+            # 多個舊標的物合併：事件紀錄搬到主要紀錄；其餘標的紀錄一律保留不刪，
+            # 只標記 duplicated 指向主要紀錄（Ed 2026-12-04 軟去重）。
             for other in existing[1:]:
                 conn.execute("UPDATE property_event SET property_id=? WHERE property_id=?", (pid, other))
+                conn.execute("UPDATE property SET duplicated=? WHERE id=?", (pid, other))
             conn.execute(f"UPDATE property SET {', '.join(c + '=?' for c in cols)} WHERE id=?",
                          [merged[c] for c in cols] + [pid])
+            conn.execute("UPDATE property SET duplicated=0 WHERE id=?", (pid,))
         else:
             pid = conn.execute(
                 f"INSERT INTO property ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
@@ -352,11 +355,14 @@ def run(conn: sqlite3.Connection, listings: list[dict], at: str | None = None) -
             conn.execute("UPDATE listing SET property_id=?, match_score=? WHERE id=?",
                          (pid, best, m["id"]))
 
-    conn.execute("DELETE FROM property WHERE id NOT IN "
-                 "(SELECT DISTINCT property_id FROM listing WHERE property_id IS NOT NULL)")
+    # （原本這裡會 DELETE 沒有刊登的標的物；Ed 2026-12-04 軟去重後改為保留：
+    #   重複的標的紀錄仍留在庫裡，以 duplicated 指向主要紀錄，下架網址紀錄永不刪除。）
     rebuild_spatial_index(conn)
     # 歸屬確定後，重算每個標的物的主要網址與狀態
+    promoted = lifecycle.promote_duplicates(conn, at=at)
     life = lifecycle.refresh(conn, at=at)
+    if promoted:
+        life["duplicate_promoted"] = promoted
     conn.commit()
     # 高分但因群組衝突沒合併的配對，也要人工確認（例如缺樓層的刊登到底是哪一戶）
     for a, b in conflicts:

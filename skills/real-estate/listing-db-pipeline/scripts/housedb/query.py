@@ -159,7 +159,8 @@ def search(conn: sqlite3.Connection, *, url=None, source=None, source_id=None,
            min_ping=None, max_ping=None, min_rooms=None, max_rooms=None, built_after=None,
            listing_type=None, min_price=None, max_price=None, multi_listing=False,
            text=None, attrs=None, status="on_market",
-           include_inactive=False, sort=None, limit=50) -> dict:
+           include_inactive=False, sort=None, limit=50,
+           include_duplicates=False) -> dict:
     """回傳 {"total": 符合的房屋數, "properties": [...前 limit 筆], "notes": [...]}。
 
     價格參數單位是元（CLI 會先用 parse_price_arg 轉換）。所有條件都是 AND。
@@ -296,9 +297,14 @@ def search(conn: sqlite3.Connection, *, url=None, source=None, source_id=None,
     elif status == "presumed_rented":
         where.append("p.rent_status = 'presumed_rented'")
 
+    dup_cond = 0
+    if not include_duplicates:
+        # Ed 2026-12-04 軟去重：搜尋預設跳過 duplicated≠0 的重複紀錄（要全部時加 --all-duplicates）
+        where.append("p.duplicated = 0")
+        dup_cond = 1
     sql = "SELECT p.id FROM property p" + (" WHERE " + " AND ".join(where) if where else "")
     pids = [r[0] for r in conn.execute(sql, params)]
-    if len(where) == (1 if status == "on_market" else 0):
+    if len(where) == (1 if status == "on_market" else 0) + dup_cond:
         notes.append("沒有任何搜尋條件，回傳全部刊登中的標的物")
 
     # 4. 精算距離（矩形範圍的角落會超出半徑）
@@ -312,7 +318,7 @@ def search(conn: sqlite3.Connection, *, url=None, source=None, source_id=None,
         pids = [p for p in pids if dist[p] <= radius_m]
         if near_property is not None:
             pids = [p for p in pids if p != near_property]
-        n_no_coord = conn.execute("SELECT COUNT(*) FROM property WHERE lat IS NULL").fetchone()[0]
+        n_no_coord = conn.execute("SELECT COUNT(*) FROM property WHERE lat IS NULL AND duplicated = 0").fetchone()[0]
         if n_no_coord:
             notes.append(f"有 {n_no_coord} 間房屋沒有座標，不會出現在範圍搜尋結果中")
 
@@ -331,7 +337,9 @@ def search(conn: sqlite3.Connection, *, url=None, source=None, source_id=None,
     props = {p["property_id"]: p for p in group_by_property(with_photo_counts(conn, report_rows(conn, top)))}
     result = []
     for pid in top:
-        p = props[pid]
+        p = props.get(pid)
+        if p is None:
+            continue   # 重複紀錄的刊登都在主要紀錄名下，沒有自己的列可顯示，僅計入 total
         if listing_type:
             p["listings"] = [l for l in p["listings"] if l["listing_type"] == listing_type]
         if center:

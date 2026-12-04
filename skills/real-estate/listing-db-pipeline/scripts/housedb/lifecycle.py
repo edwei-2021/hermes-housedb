@@ -50,6 +50,33 @@ def _type_status(listings, listing_type, gone_status):
     return ON_MARKET if any(l["is_active"] for l in ls) else gone_status
 
 
+def promote_duplicates(conn, at: str | None = None) -> int:
+    """Ed 2026-12-04：主要標的紀錄的銷售/租賃頁面全部下架、而某重複紀錄仍有刊登中頁面時，
+    把該重複紀錄晉升為主要（duplicated 重設 0），舊主要紀錄改指向新主要；兩邊紀錄都保留。"""
+    at = at or now()
+    promoted = 0
+    for m in conn.execute("SELECT id, primary_url FROM property WHERE duplicated = 0").fetchall():
+        if conn.execute("SELECT 1 FROM listing WHERE property_id=? AND is_active=1 LIMIT 1",
+                        (m["id"],)).fetchone():
+            continue  # 主要紀錄還有刊登中的頁面，不需晉升
+        cand = conn.execute(
+            """SELECT d.id FROM property d JOIN listing l ON l.property_id = d.id
+               WHERE d.duplicated = ? AND l.is_active = 1
+               ORDER BY l.last_seen DESC, l.id DESC LIMIT 1""", (m["id"],)).fetchone()
+        if cand is None:
+            continue
+        new_id = cand["id"]
+        conn.execute("UPDATE property SET duplicated=0 WHERE id=?", (new_id,))
+        conn.execute("UPDATE property SET duplicated=? WHERE id=?", (new_id, m["id"]))
+        conn.execute("UPDATE property SET duplicated=? WHERE duplicated=?", (new_id, m["id"]))
+        _event(conn, new_id, at, "duplicate_promoted", None,
+               demoted_property=m["id"], note="原主要紀錄的頁面已下架，由重複紀錄接班為主要紀錄")
+        promoted += 1
+    if promoted:
+        conn.commit()
+    return promoted
+
+
 def refresh(conn, property_ids=None, at: str | None = None) -> dict:
     """重新計算標的物的主要網址與狀態，有變化時寫入事件。回傳各類事件數。"""
     at = at or now()
@@ -103,12 +130,24 @@ def refresh(conn, property_ids=None, at: str | None = None) -> dict:
                 counts["relisted"] += 1
 
         changed_status = (sale != p["sale_status"] or rent != p["rent_status"])
+        # Ed 2026-12-04 軟去重（刊登層）：主要刊登 duplicated=0，其餘刊登指向主要刊登；
+        # 主要刊登下架時，下次刷新自動由仍在刊登的重複頁面接班。
+        if new_primary:
+            conn.execute("UPDATE listing SET duplicated=? WHERE property_id=? AND id<>?",
+                         (new_primary, pid, new_primary))
+            conn.execute("UPDATE listing SET duplicated=0 WHERE id=?", (new_primary,))
         conn.execute(
             """UPDATE property SET sale_status=?, rent_status=?, primary_listing_id=?, primary_url=?,
                    status_since = CASE WHEN ? THEN ? ELSE COALESCE(status_since, ?) END
                WHERE id=?""",
             (sale, rent, new_primary, primary["url"] if primary else p["primary_url"],
              changed_status, at, at, pid))
+    # 重複紀錄（duplicated≠0）的刊登都已併到主要紀錄底下，狀態直接鏡射主要紀錄，
+    # 這樣 --all-duplicates 搜尋時能看到重複紀錄的即時狀態。
+    conn.execute("""UPDATE property
+                        SET sale_status = (SELECT m.sale_status FROM property m WHERE m.id = property.duplicated),
+                            rent_status = (SELECT m.rent_status FROM property m WHERE m.id = property.duplicated)
+                      WHERE duplicated <> 0""")
     conn.commit()
     return counts
 
