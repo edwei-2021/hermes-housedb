@@ -448,7 +448,8 @@ def _ingest_detail(conn, item, snap, now, out, fetcher=None):
     lid = db.upsert_listing(conn, d, snap.get("fetched_at") or iso(now), raw_id)
     if fetcher is not None and hasattr(fetcher, "fetch_photos"):
         try:
-            out["photos"] += db.add_photos(conn, lid, fetcher.fetch_photos(snap), raw_id)
+            out["photos"] += db.add_photos(conn, lid, fetcher.fetch_photos(snap), raw_id,
+                                         keep=getattr(fetcher, "keep_photos", 1))
         except Exception as e:
             out["errors"].append({"url": url, "error": f"照片下載失敗：{type(e).__name__}: {e}"})
     _done(conn, url, now)
