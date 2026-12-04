@@ -145,7 +145,8 @@ class BrowserFetcher:
         auto 模式下若還沒啟動瀏覽器（HTTP 輕通道就夠了），改用 urllib 下載。"""
         out = []
         loaded = snap.get("_images") or {}
-        for url in (snap.get("images") or [])[: self.max_photos * 2]:
+        # 候選窗口比 max_photos 寬：封面 URL 可能間歇 404／是 site chrome，多試幾個才不會整頁掛零
+        for url in (snap.get("images") or [])[: max(self.max_photos * 2, 12)]:
             if len(out) >= self.max_photos:
                 break
             if url in loaded:
@@ -203,7 +204,7 @@ def fetch_many(urls: list[str], delay: tuple[float, float] = (3.0, 6.0), headles
                         backend=backend, robots=robots) as f:
         for url in urls:
             try:
-                snap = f.fetch(url)
+                snap = f.fetch(url, scrolls=2)   # 2 捲：591 相簿 lazy-load 需要捲動才會進 _images
                 results.append((snap, f.fetch_photos(snap) if photos else []))
             except RobotsBlockedError as e:
                 failed.append({"url": url, "error": "robots_disallowed", "rule": e.rule})
