@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import db, lifecycle, match, parsers, robots, store
+from . import bff591, db, lifecycle, match, parsers, robots, store
 from .query import lookup_listing
 
 PRIORITY_USER = 10       # 使用者指定的網址
@@ -102,12 +102,33 @@ def add_seed(conn, url_template: str, pages: int = 1, every_hours: float = 24, n
     return conn.execute("SELECT id FROM crawl_seed WHERE url_template = ?", (url_template,)).fetchone()[0]
 
 
-def expand_seeds(conn, now: datetime) -> int:
-    """把到期的種子展開成列表頁，加入佇列。"""
+def expand_seeds(conn, now: datetime, *, bff_expand: Callable | None = None,
+                 bff_gate=None) -> int:
+    """把到期的種子展開加入佇列。
+
+    普通種子展開成列表頁網址；`bff591://` 種子直接走官方列表 API 分頁，
+    把價格帶內所有掛牌的詳情頁網址一次排入（已抓過的不重排，Ed 2026-12-04）。
+    """
     n = 0
     for s in conn.execute("SELECT * FROM crawl_seed WHERE enabled = 1").fetchall():
         if s["last_run_at"] and datetime.fromisoformat(s["last_run_at"]) + \
                 timedelta(hours=s["every_hours"]) > now:
+            continue
+        if s["url_template"].startswith("bff591://"):
+            try:
+                if bff_expand:
+                    total, urls = bff_expand(s["url_template"])
+                else:
+                    gate = bff_gate if bff_gate is not None else robots.RobotsGate()
+                    total, urls = bff591.detail_urls(bff591.params_from_template(s["url_template"]), gate=gate)
+                res = enqueue(conn, urls, priority=PRIORITY_LIST, seed_id=s["id"],
+                              requeue_done=False, now=now)
+                n += res["added"]
+                _set_state(conn, f"bff_seed_{s['id']}",
+                           f"{iso(now)}：591 列表 {total} 筆，排入新網址 {res['added']}")
+            except PermissionError as e:
+                _set_state(conn, f"bff_seed_{s['id']}", f"{iso(now)}：{e}")
+            conn.execute("UPDATE crawl_seed SET last_run_at = ? WHERE id = ?", (iso(now), s["id"]))
             continue
         pages = range(1, s["pages"] + 1) if "{page}" in s["url_template"] else [None]
         urls = [s["url_template"].replace("{page}", str(p)) if p else s["url_template"] for p in pages]
