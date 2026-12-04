@@ -417,7 +417,7 @@ def property_detail(conn, property_id: int) -> dict | None:
     out["photos"] = [dict(r) for r in conn.execute(
         """SELECT DISTINCT ph.id, ph.path, ph.width, ph.height, ph.bytes, ph.sha256, lp.listing_id, lp.url
            FROM listing_photo lp JOIN photo ph ON ph.id = lp.photo_id JOIN listing l ON l.id = lp.listing_id
-           WHERE l.property_id=? ORDER BY lp.listing_id, lp.position""", (property_id,))]
+           WHERE l.property_id=? AND ph.path != '' ORDER BY lp.listing_id, lp.position""", (property_id,))]
     out["events"] = lifecycle.events(conn, property_id=property_id)
     out["data_dir"] = str(conn.data_dir)
     return out

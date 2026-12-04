@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import os
 import io
 import json
 from datetime import datetime, timezone
@@ -47,13 +48,17 @@ def split_binary(snap: dict) -> tuple[dict, bytes | None]:
     return snap, shot
 
 
-def save_snapshot(data_dir: Path, raw_id: int, snap: dict) -> tuple[str, str, int]:
+def save_snapshot(data_dir: Path, raw_id: int, snap: dict, keep_html: bool | None = None) -> tuple[str, str, int]:
     """寫入壓縮的快照檔，回傳 (相對路徑, sha256, 位元組數)。
 
-    HTML 會先瘦身（去除網頁控制機制，只留標的物相關資訊，見 slim 模組），
-    原始 HTML 的 sha256/位元組寫入快照保留證據溯源。
+    HTML 預設不保留（Ed 12-04 決定，由 Ed 開關）：keep_html=True 或環境變數
+    HOUSEDB_KEEP_HTML=1 才存瘦身版 HTML；不存時快照留文字＋meta＋原始 HTML sha256 溯源。
     """
+    if keep_html is None:
+        keep_html = os.environ.get("HOUSEDB_KEEP_HTML", "") == "1"
     snap = slim.slim_snapshot(snap)
+    if not keep_html:
+        snap.pop("html", None)
     body = json.dumps(snap, ensure_ascii=False, sort_keys=True).encode("utf-8")
     sha = hashlib.sha256(body).hexdigest()
     d = _month_dir(data_dir, "snapshots", snap.get("fetched_at"))

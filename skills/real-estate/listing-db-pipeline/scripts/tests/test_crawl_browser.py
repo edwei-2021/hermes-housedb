@@ -119,9 +119,9 @@ def test_crawl_list_to_details_in_real_browser(tmp_path):
     assert len(raws) == 2 and all(r["path"] and (tmp_path / r["path"]).exists() for r in raws)
     assert all(r["screenshot_path"] and (tmp_path / r["screenshot_path"]).stat().st_size > 1000 for r in raws)
     # 照片：兩個物件頁各 2 張，內容相同只存一份；小圖示被過濾
-    assert r["photos"] == 4
-    assert conn.execute("SELECT COUNT(*) FROM photo").fetchone()[0] == 2
-    assert conn.execute("SELECT COUNT(*) FROM listing_photo").fetchone()[0] == 4
-    # 封面照政策（Ed 12-04）：每個刊登只落地第一張；兩頁封面相同 → 落盤 1 份，但 photo 列仍 2、關聯仍 4
+    # 只抓封面照（Ed 12-04，max_photos 預設 1）：兩頁各抓第一張、內容相同 → photo 列 1、關聯 2、檔案 1
+    assert r["photos"] == 2
+    assert conn.execute("SELECT COUNT(*) FROM photo").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM listing_photo").fetchone()[0] == 2
     assert len(list((tmp_path / "media").rglob("*.jpg"))) == 1
     assert conn.execute("SELECT COUNT(*) FROM photo WHERE stored=1").fetchone()[0] == 1

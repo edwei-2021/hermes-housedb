@@ -193,11 +193,7 @@ def score_pair(a: dict, b: dict) -> tuple[float, dict]:
         detail["price_diff"] = f"{r:.1%}"
         sims["price"], weights["price"] = max(0.0, 1 - r / 0.15), WEIGHTS["price"]
 
-    # 照片：相同照片只當加分證據；沒有相同照片不扣分（不同仲介常自己拍）
-    n_photo = shared_photos(a, b)
-    if n_photo:
-        detail["shared_photos"] = n_photo
-        sims["photos"], weights["photos"] = min(1.0, n_photo / 2), PHOTO_WEIGHT
+    # 照片：Ed 12-04 決定——比對不使用照片（只留一張封面照給人看，不參與分數）
 
     total_w = sum(weights.values())
     if total_w == 0:
