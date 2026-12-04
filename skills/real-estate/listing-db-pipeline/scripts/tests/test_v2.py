@@ -401,3 +401,20 @@ def test_v1_database_gives_clear_error(tmp_path, capsys):
     assert "第 1 版" in capsys.readouterr().out
     # inspect 不需要資料庫，即使 --db 指向舊檔也能用
     assert cli.main(["--db", str(old), "inspect", str(FIX / "sinyi_6128CP.json")]) == 0
+
+def test_multi_district_search(conn):
+    from housedb import query as q
+    ids = {}
+    for dist in ("中山區", "松山區", "大安區"):
+        cur = conn.execute("insert into property(city,district) values(?,?)",
+                           ("台北市", dist))
+        pid = cur.lastrowid
+        ids[dist] = pid
+        conn.execute("""insert into listing(property_id,source,source_id,url,listing_type,is_active,attrs)
+                        values(?,?,?,?,?,1,'{}')""",
+                     (pid, "t1", f"x{pid}", f"https://t1.example/{pid}", "sale"))
+    conn.commit()
+    a = {r["property_id"] for r in q.search(conn, district="中山區,松山區", status="any")["properties"]}
+    b = {r["property_id"] for r in q.search(conn, district="中山區、松山區", status="any")["properties"]}
+    assert a == b == {ids["中山區"], ids["松山區"]}
+    assert q.search(conn, district="中山區", status="any")["total"] == 1

@@ -18,6 +18,8 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import slim
+
 try:  # Pillow 是選用的：有的話記錄照片尺寸與感知雜湊（dHash），用來比對不同平台的同一張照片
     from PIL import Image
 except ImportError:  # pragma: no cover
@@ -46,7 +48,12 @@ def split_binary(snap: dict) -> tuple[dict, bytes | None]:
 
 
 def save_snapshot(data_dir: Path, raw_id: int, snap: dict) -> tuple[str, str, int]:
-    """寫入壓縮的快照檔，回傳 (相對路徑, sha256, 位元組數)。"""
+    """寫入壓縮的快照檔，回傳 (相對路徑, sha256, 位元組數)。
+
+    HTML 會先瘦身（去除網頁控制機制，只留標的物相關資訊，見 slim 模組），
+    原始 HTML 的 sha256/位元組寫入快照保留證據溯源。
+    """
+    snap = slim.slim_snapshot(snap)
     body = json.dumps(snap, ensure_ascii=False, sort_keys=True).encode("utf-8")
     sha = hashlib.sha256(body).hexdigest()
     d = _month_dir(data_dir, "snapshots", snap.get("fetched_at"))
@@ -61,10 +68,31 @@ def load_snapshot(data_dir: Path, rel_path: str) -> dict:
         return json.loads(f.read().decode("utf-8"))
 
 
+SHOT_WEBP_QUALITY = 50          # 截圖轉 WebP 的品質（實測 752KB JPEG → 449KB，省 40%，全頁證據可讀）
+
+
+def _to_webp(data: bytes) -> tuple[bytes, str] | None:
+    """把截圖（JPEG/PNG bytes）轉 WebP；失敗或缺 Pillow 回 None。"""
+    if Image is None:
+        return None
+    try:
+        img = Image.open(io.BytesIO(data))
+        if img.format == "WEBP":
+            return None
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, "WEBP", quality=SHOT_WEBP_QUALITY, method=4)
+        out = buf.getvalue()
+        return (out, "webp") if len(out) < len(data) else None
+    except Exception:
+        return None
+
+
 def save_screenshot(data_dir: Path, raw_id: int, fetched_at: str | None, data: bytes) -> str:
+    conv = _to_webp(data)
+    ext = conv[1] if conv else "jpg"
     d = _month_dir(data_dir, "screenshots", fetched_at)
-    path = d / f"{raw_id}.jpg"
-    path.write_bytes(data)
+    path = d / f"{raw_id}.{ext}"
+    path.write_bytes(conv[0] if conv else data)
     return str(path.relative_to(data_dir))
 
 

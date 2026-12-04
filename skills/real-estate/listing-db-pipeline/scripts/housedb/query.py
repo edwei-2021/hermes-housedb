@@ -199,8 +199,14 @@ def search(conn: sqlite3.Connection, *, url=None, source=None, source_id=None,
         params.append(json.dumps(ids))
     for col, val in (("city", city), ("district", district)):
         if val:
-            where.append(f"p.{col} = ?")
-            params.append(N.clean(val).replace("臺", "台"))
+            vals = [N.clean(x).replace("臺", "台")
+                    for x in re.split(r"[,，、]", str(val)) if str(x).strip()]
+            if len(vals) > 1:
+                where.append(f"p.{col} IN ({','.join('?' * len(vals))})")
+                params.extend(vals)
+            elif vals:
+                where.append(f"p.{col} = ?")
+                params.append(vals[0])
     if road:
         where.append("p.road LIKE ?")
         params.append(f"%{N.clean(road).replace('臺', '台')}%")
