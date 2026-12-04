@@ -79,9 +79,10 @@ metadata:
    沒有的話：`terminal(command="mkdir -p ~/.hermes/scripts && cp ${HERMES_SKILL_DIR}/scripts/housedb-crawl.sh ~/.hermes/scripts/ && chmod +x ~/.hermes/scripts/housedb-crawl.sh", timeout=10)`，
    再把腳本裡 `PYTHON="${HOUSEDB_PYTHON:-python3}"` 的 `python3` 改成已安裝 Playwright 的 Python 絕對路徑（`which python3` 的結果）。
 2. 手動跑一次確認環境：`terminal(command="~/.hermes/scripts/housedb-crawl.sh; echo exit=$?", timeout=1800)`。完成條件：exit 為 0。
-3. **向使用者確認**：頻率（預設每 2 小時）、每批頁數（預設 40）、通知頻道（TASK.md 第 4、5 節）。TASK.md 沒寫通知頻道時，不要自行決定。
+3. **向使用者確認**：頻率（預設每天 03:00；這個時間點刻意錯開既有 02:30 的排程任務，避免同時段搶頻寬與 CPU，見決定紀錄 2026-12-04 D）、每批頁數（預設 40）、通知頻道（TASK.md 第 4、5 節）。TASK.md 沒寫通知頻道時，不要自行決定。
 4. 建立兩個排程：
-   - `terminal(command="hermes cron create 'every 2h' --no-agent --script housedb-crawl.sh --name housedb-crawl --deliver 頻道 --timezone Asia/Taipei", timeout=30)`
+   - 每日抓取（03:00 錯峰；要更高頻率可改 `'every 2h'`）：
+     `terminal(command="hermes cron create 'every day at 03:00' --no-agent --script housedb-crawl.sh --name housedb-crawl --deliver 頻道 --timezone Asia/Taipei", timeout=30)`
    - 每日報告的 prompt 在 `${HERMES_SKILL_DIR}/templates/daily-report-prompt.md`：
      `terminal(command="hermes cron create 'every day at 8am' \"$(cat ${HERMES_SKILL_DIR}/templates/daily-report-prompt.md)\" --skill listing-crawl-scheduler --skill listing-db-pipeline --skill listing-dedup-review --name housedb-daily --deliver 頻道 --timezone Asia/Taipei", timeout=30)`
 5. `hermes cron list` 確認兩個排程都在。提醒使用者 Hermes gateway 必須常駐（`hermes gateway install`），排程才會執行。

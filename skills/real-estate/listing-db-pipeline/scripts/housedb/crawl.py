@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import db, lifecycle, match, parsers, store
+from . import db, lifecycle, match, parsers, robots, store
 from .query import lookup_listing
 
 PRIORITY_USER = 10       # 使用者指定的網址
@@ -269,7 +269,8 @@ def _run(conn, fetcher_factory, *, max_pages, max_minutes, refresh_days, save_di
     conn.commit()
     run_started = iso(now)
     out = {"status": "ok", "run_id": run_id, "pages_ok": 0, "pages_failed": 0, "discovered": 0,
-           "new_listings": [], "price_changes": [], "gone": [], "suspect": [], "errors": [], "photos": 0,
+           "new_listings": [], "price_changes": [], "gone": [], "suspect": [], "errors": [],
+           "robots_paused": [], "photos": 0,
            "seeds_expanded": seeds_expanded, "refresh_queued": refreshed}
     started = time.monotonic()
     page_times: list[float] = []
@@ -294,6 +295,10 @@ def _run(conn, fetcher_factory, *, max_pages, max_minutes, refresh_days, save_di
             t0 = time.monotonic()
             try:
                 snap = fetcher.fetch(url, scrolls=4 if kind == "list" else 1)
+            except robots.RobotsBlockedError as e:
+                # robots 擋下：不重試、不硬抓。暫停這個來源，交人工決定（決定紀錄 2026-12-04 第 4 條）
+                _robots_pause(conn, item, now, e.rule, out)
+                continue
             except Exception as e:
                 page_times.append(time.monotonic() - t0)
                 consecutive_errors += 1
@@ -373,6 +378,22 @@ def _retry_later(conn, item, now, error, out):
     conn.commit()
     out["pages_failed"] += 1
     out["errors"].append({"url": item["url"], "error": error, "attempts": attempts})
+
+
+def _robots_pause(conn, item, now, rule, out):
+    """robots.txt 不允許：網址標記 paused、停用所屬種子，等人決定後才恢復。
+    不算失敗、不進冷卻、不重試——這是政策問題，不是網路問題。"""
+    url = item["url"]
+    error = f"robots_disallowed: {rule}"
+    conn.execute("UPDATE crawl_queue SET status='paused', last_error=?, next_attempt_at=NULL WHERE url=?",
+                 (error, url))
+    seed_id = item["seed_id"]
+    if seed_id:
+        conn.execute("UPDATE crawl_seed SET enabled = 0 WHERE id = ?", (seed_id,))
+    conn.commit()
+    out["robots_paused"].append({"url": url, "rule": rule, "seed_id": seed_id})
+    out["note"] = (out.get("note", "") + f"；{url} 被 robots.txt 擋下，已暫停"
+                   if out.get("note") else f"{url} 被 robots.txt 擋下，已暫停這個來源，等人工決定").strip("；")
 
 
 def _gone_or_suspect(conn, item, now, reason, out):

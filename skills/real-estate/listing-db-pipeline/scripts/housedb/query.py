@@ -17,7 +17,7 @@ from .db import has_fts, parse_num, properties_in_bbox
 PROPERTY_COLS = ["kind", "sale_status", "rent_status", "status_since", "primary_url", "primary_listing_id",
                  "city", "district", "road", "lat", "lng", "building_type", "floor", "total_floors",
                  "built_year", "building_ping", "main_ping", "balcony_ping", "land_ping",
-                 "rooms", "halls", "baths"]
+                 "area_basis", "rooms", "halls", "baths"]
 LISTING_COLS = ["lid", "source", "source_id", "listing_type", "title", "agency", "url", "match_score",
                 "latest_price", "earliest_known_price", "posted_at", "first_seen", "last_seen", "is_active",
                 "gone_at", "gone_reason"]
@@ -84,7 +84,9 @@ def _summarize(p: dict) -> None:
     p["min_rent_price"] = min(rent) if rent else None
     p["sale_price_spread"] = (max(sale) - min(sale)) if len(sale) > 1 else 0
     area = p["building_ping"] or ((p["main_ping"] or 0) + (p["balcony_ping"] or 0)) or p["main_ping"]
-    p["unit_price"] = round(p["min_sale_price"] / area) if p["min_sale_price"] and area else None
+    # 單價只認權狀坪數（決定紀錄 2026-12-04 C）：使用坪或口徑未知時不顯示單價，不用別的坪數湊
+    p["unit_price"] = (round(p["min_sale_price"] / area)
+                       if p.get("area_basis") == "權狀" and p["min_sale_price"] and area else None)
     p["last_seen"] = max((l["last_seen"] or "" for l in p["listings"]), default=None)
 
 
@@ -354,14 +356,16 @@ def _sort_values(conn, pids, sort, dist, listing_type) -> dict:
         f"""SELECT l.property_id,
                    MIN((SELECT price FROM listing_snapshot s WHERE s.listing_id = l.id
                         ORDER BY fetched_at DESC, id DESC LIMIT 1)) AS price,
-                   (SELECT {AREA_EXPR} FROM property p WHERE p.id = l.property_id) AS area
+                   (SELECT {AREA_EXPR} FROM property p WHERE p.id = l.property_id) AS area,
+                   (SELECT area_basis FROM property p WHERE p.id = l.property_id) AS basis
             FROM listing l
             WHERE l.property_id IN (SELECT value FROM json_each(?)) AND l.listing_type = ?
               AND l.is_active = 1
             GROUP BY l.property_id""", (j, lt)).fetchall()
     if sort == "price":
         return {r[0]: r[1] for r in rows}
-    return {r[0]: (r[1] / r[2] if r[1] and r[2] else None) for r in rows}  # unit_price
+    # 單價排序同樣只認權狀坪數（決定紀錄 2026-12-04 C）
+    return {r[0]: (r[1] / r[2] if r[3] == "權狀" and r[1] and r[2] else None) for r in rows}
 
 
 def with_photo_counts(conn, rows: list[dict]) -> list[dict]:

@@ -225,7 +225,7 @@ run.py search --status presumed_sold --road 合江
 ```
  使用者：queue add 網址 / seed add 列表頁
                  ▼
- crawl_queue ──► crawl（每 2 小時，最多 40 頁、25 分鐘）──► 快照＋截圖＋照片 ──► 解析入庫 ──► 合併
+ crawl_queue ──► crawl（每日 03:00，最多 40 頁、25 分鐘）──► 快照＋截圖＋照片 ──► 解析入庫 ──► 合併
     ▲                 │
     │                 ├─ 列表頁 → 找出物件連結 → 加回佇列
     │                 ├─ 被擋 → 停止，冷卻 2／6／24 小時
@@ -238,7 +238,7 @@ run.py search --status presumed_sold --road 合江
 
 | 排程 | 內容 | LLM |
 |---|---|---|
-| `housedb-crawl` | 每 2 小時執行 `~/.hermes/scripts/housedb-crawl.sh` | 不用（`--no-agent`） |
+| `housedb-crawl` | 每天 03:00 執行 `~/.hermes/scripts/housedb-crawl.sh`（刻意錯開既有 02:30 的排程任務，避免同時段搶資源；決定紀錄 2026-12-04 D） | 不用（`--no-agent`） |
 | `housedb-daily` | 每天整理變化、執行儲存的需求、處理待審核配對 | 用 |
 
 `housedb-crawl` 利用 Hermes `--no-agent` 的規則：沒有輸出就不通知；有新刊登、價格變動、主要網址替換、推定成交時輸出摘要；被擋或解析錯誤時結束碼非零，發出警示。

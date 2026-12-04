@@ -20,6 +20,7 @@ pytest.importorskip("PIL")
 
 from housedb import crawl, db  # noqa: E402
 from housedb.fetch import BrowserFetcher  # noqa: E402
+from housedb.robots import RobotsGate  # noqa: E402
 
 FIX = Path(__file__).resolve().parents[2] / "examples" / "fixtures"
 LIST = "https://www.sinyi.com.tw/buy/list/test-zone/1"
@@ -96,7 +97,9 @@ def test_crawl_list_to_details_in_real_browser(tmp_path):
     conn = db.connect(path)
     crawl.add_seed(conn, LIST)
     try:
-        r = crawl.run(conn, lambda: RoutedFetcher(delay=(0, 0), timeout_ms=20_000),
+        # robots 閘道關掉：這個測試用 route 攔截模擬頁面，閘道若用 urllib 會繞過攔截碰真實網路
+        r = crawl.run(conn, lambda: RoutedFetcher(delay=(0, 0), timeout_ms=20_000,
+                                                  robots=RobotsGate(enabled=False)),
                       db_path=path, max_pages=10, save_dir=str(tmp_path / "snaps"))
     except Exception as e:
         if "Executable doesn't exist" in str(e) or "playwright install" in str(e):

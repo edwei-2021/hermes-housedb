@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS property (
     floor INTEGER, total_floors INTEGER,
     built_year INTEGER,
     building_ping REAL, main_ping REAL, balcony_ping REAL, public_ping REAL, land_ping REAL,
+    area_basis    TEXT,                         -- 坪數口徑：權狀／使用／NULL（未知）。單價只認權狀
     rooms INTEGER, halls INTEGER, baths INTEGER,
     -- 生命週期（lifecycle.py 維護）
     sale_status   TEXT,                         -- on_market／presumed_sold／NULL（沒有出售頁面）
@@ -172,7 +173,7 @@ CREATE TABLE IF NOT EXISTS match_decision (
 CREATE TABLE IF NOT EXISTS crawl_queue (
     url TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'detail', seed_id INTEGER,
     priority INTEGER NOT NULL DEFAULT 5,
-    status TEXT NOT NULL DEFAULT 'pending',     -- pending / done / failed / suspect / gone
+    status TEXT NOT NULL DEFAULT 'pending',     -- pending / done / failed / suspect / gone / paused
     attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT,
     added_at TEXT, last_attempt_at TEXT, next_attempt_at TEXT, done_at TEXT
 );
@@ -201,9 +202,17 @@ FTS_SQL = """CREATE VIRTUAL TABLE IF NOT EXISTS listing_fts USING fts5(text, tok
 # 這些標準欄位存在 listing.attrs，供去重、合併標的物與搜尋使用
 ATTR_KEYS = [
     "building_ping", "main_ping", "balcony_ping", "public_ping", "land_ping",
+    "area_basis",
     "rooms", "halls", "baths", "floor", "total_floors", "built_year",
     "building_type", "usage", "parking", "city", "district", "road", "coords", "unit_price",
 ]
+
+
+def _migrate(conn) -> None:
+    """冪等的欄位升級：舊資料庫缺新欄位時補上（PRAGMA 先查，避免重複 ALTER 出錯）。"""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(property)")}
+    if "area_basis" not in cols:
+        conn.execute("ALTER TABLE property ADD COLUMN area_basis TEXT")
 
 DOC_TEXT_LIMIT = 30_000   # 頁面文字放進全文索引的上限（完整內容仍在快照檔）
 
@@ -241,6 +250,7 @@ def connect(path: str, data_dir: str | None = None) -> HouseConn:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL") if path != ":memory:" else None
     conn.executescript(SCHEMA)
+    _migrate(conn)          # 舊檔缺 area_basis 等欄位時補上（冪等）
     for sql in (RTREE_SQL, FTS_SQL):
         try:
             conn.execute(sql)
