@@ -294,7 +294,7 @@ def _run(conn, fetcher_factory, *, max_pages, max_minutes, refresh_days, save_di
                          (iso(now), url))
             t0 = time.monotonic()
             try:
-                snap = fetcher.fetch(url, scrolls=4 if kind == "list" else 1)
+                snap = fetcher.fetch(url, scrolls=4 if kind == "list" else 2)  # 詳情 2 捲觸發相簿 lazy-load
             except robots.RobotsBlockedError as e:
                 # robots 擋下：不重試、不硬抓。暫停這個來源，交人工決定（決定紀錄 2026-12-04 第 4 條）
                 _robots_pause(conn, item, now, e.rule, out)
