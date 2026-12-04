@@ -44,7 +44,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import ai, crawl, db, lifecycle, match, parsers, query
+from . import ai, crawl, db, lifecycle, match, parsers, query, slim, store
 
 OUT_JSON = False
 TW = timezone(timedelta(hours=8))   # 台灣沒有日光節約時間，用固定時差即可
@@ -195,6 +195,68 @@ def cmd_reparse(conn, args):
     emit({"reparsed": n, "failed": failed},
          f"重新解析 {n} 份快照" + (f"，失敗 {len(failed)} 份" if failed else "") + "。請接著執行 dedupe。")
     return 1 if failed else 0
+
+
+def cmd_compact(conn, args):
+    """回填：既有快照 HTML 瘦身、既有截圖轉 WebP。
+
+    安全閘門：瘦身前後必須能解析且關鍵欄位完全相同，否則該檔跳過不處理。
+    """
+    key_fields = ("source", "source_id", "title", "kind", "price", "rent", "deposit",
+                  "building_ping", "usable_ping", "rooms", "address", "floor", "extra",
+                  "raw_attrs")
+    def key(d):
+        return json.dumps({k: d.get(k) for k in key_fields}, ensure_ascii=False, sort_keys=True, default=str)
+
+    rows = conn.execute("SELECT id, path, screenshot_path FROM raw_page WHERE path IS NOT NULL").fetchall()
+    n_slime = n_skip = n_shot = 0
+    saved_snap = saved_shot = 0
+    data_dir = Path(conn.data_dir)
+    for r in rows:
+        p = data_dir / r["path"]
+        if not p.exists():
+            continue
+        try:
+            snap = store.load_snapshot(data_dir, r["path"])
+        except Exception:
+            n_skip += 1
+            continue
+        if not slim.is_slimmed(snap):
+            before = p.stat().st_size
+            new = slim.slim_snapshot(snap)
+            try:
+                same = key(parsers.parse(snap)) == key(parsers.parse(new))
+            except Exception:
+                same = False
+            if not same:
+                n_skip += 1
+            else:
+                path, sha, size = store.save_snapshot(data_dir, r["id"], new)
+                np = data_dir / path
+                if np.exists() and np != p:
+                    p.unlink()
+                conn.execute("UPDATE raw_page SET path=?, sha256=?, bytes=? WHERE id=?",
+                             (path, sha, size, r["id"]))
+                saved_snap += max(0, before - size)
+                n_slime += 1
+        if not args.no_screenshots and r["screenshot_path"]:
+            sp = data_dir / r["screenshot_path"]
+            if sp.exists() and sp.suffix.lower() in (".jpg", ".jpeg", ".png"):
+                conv = store._to_webp(sp.read_bytes())
+                if conv:
+                    npath = sp.with_suffix(".webp")
+                    npath.write_bytes(conv[0])
+                    saved_shot += sp.stat().st_size - npath.stat().st_size
+                    sp.unlink()
+                    conn.execute("UPDATE raw_page SET screenshot_path=? WHERE id=?",
+                                 (str(npath.relative_to(data_dir)), r["id"]))
+                    n_shot += 1
+    conn.commit()
+    emit({"snapshots_slimmed": n_slime, "snapshots_skipped": n_skip, "screenshots_converted": n_shot,
+          "saved_snapshot_bytes": saved_snap, "saved_screenshot_bytes": saved_shot},
+         f"快照瘦身 {n_slime} 份（省 {saved_snap/1e6:.1f} MB），截圖轉 WebP {n_shot} 張（省 {saved_shot/1e6:.1f} MB）"
+         + (f"，欄位不一致跳過 {n_skip} 份" if n_skip else "") + "。")
+    return 0
 
 
 def cmd_snapshot(conn, args):
@@ -729,6 +791,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("ingest"); p.add_argument("files", nargs="+")
     p = sub.add_parser("inspect"); p.add_argument("file")
     sub.add_parser("reparse")
+    p = sub.add_parser("compact", help="回填：既有快照 HTML 瘦身、截圖轉 WebP")
+    p.add_argument("--no-screenshots", action="store_true", help="只瘦快照，不動截圖")
     p = sub.add_parser("snapshot"); p.add_argument("listing_id", type=int, nargs="?")
     p.add_argument("--raw-page", type=int, help="原始頁面 ID（解析失敗的頁面用這個）"); p.add_argument("--out", required=True)
 
@@ -809,6 +873,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 HANDLERS = {"fetch": cmd_fetch, "ingest": cmd_ingest, "inspect": cmd_inspect, "reparse": cmd_reparse,
+            "compact": cmd_compact,
             "snapshot": cmd_snapshot, "dedupe": cmd_dedupe, "show": cmd_show, "events": cmd_events, "gone": cmd_gone,
             "review": cmd_review, "label": cmd_label, "decisions": cmd_decisions, "report": cmd_report,
             "search": cmd_search, "need": cmd_need, "attr": cmd_attr, "ai": cmd_ai, "queue": cmd_queue,
