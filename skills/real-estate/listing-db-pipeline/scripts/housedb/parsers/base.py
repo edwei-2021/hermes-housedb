@@ -134,6 +134,7 @@ def extract_kv(snap: dict) -> dict:
 
     來源：HTML 表格與定義清單、文字中的「標籤：值」、以及「標籤」下一行是「值」的排版。
     同一個標籤出現多次時保留第一個（頁面主要資訊通常在前面）。
+    值是空白的或只有標點（例如「公設比：」接到下一行分隔符）時丟棄。
     """
     pairs: list[tuple[str, str]] = []
     html = snap.get("html") or ""
@@ -168,7 +169,7 @@ def extract_kv(snap: dict) -> dict:
     for k, v in pairs:
         k = re.sub(r"\s+", "", k).strip("：:")
         v = v.strip()[:300]
-        if not k or not v or len(k) > 20 or k in _SKIP_LABELS or v in ("--", "-") or k in out:
+        if not k or not v or not v.strip("：:—－-/|｜ 　") or len(k) > 20 or k in _SKIP_LABELS or v in ("--", "-") or k in out:
             continue
         if "${" in v or "{{" in v:      # 未渲染的模板
             continue
