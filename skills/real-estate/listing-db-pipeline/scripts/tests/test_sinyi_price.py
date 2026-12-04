@@ -41,3 +41,10 @@ def test_labeled_total_price_still_wins():
     t = "總價 2,500 萬\n建坪單價80 萬/坪\n1,900萬\n5%1,805萬\n建坪 31 坪"
     d = parse(_snap("https://www.sinyi.com.tw/buy/house/TEST01", t))
     assert d["price"] == 25000000
+
+
+def test_negotiated_unit_price_direct_list():
+    t = ("建坪單價詳洽經紀人員地坪單價詳洽經紀人員\n2,200萬\n(含車位價)\n一鍵清空\nAI 講房"
+         + "\n建坪20.04坪\n")
+    d = parse(_snap("https://www.sinyi.com.tw/buy/house/6458DY", t))
+    assert d["price"] == 22000000
