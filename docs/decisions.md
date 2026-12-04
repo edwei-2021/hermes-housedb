@@ -29,3 +29,10 @@
 - 實測修復（皆 PR+CI+merge）：PR#2 591 新出售/土地 URL；PR#3 信義降價 UI（舊價＋降幅%＋現價）；PR#4 信義「詳洽經紀人員」單價變體。
 - 待辦：3 組去重待審核配對（`housedb review`）；4 筆疑似下架 6 小時後自動再確認。
 - 排程：`housedb-daily-crawl` 03:00（no_agent，錯開 02:30 信義池）、`housedb-daily-digest` 08:30 → TG 購買群（~/.hermes/scripts/housedb_digest.sh）。
+
+## 2026-12-04 照片一張・比對不比照片・HTML 預設不保留（Ed 決定）
+- 照片：詳情頁**只抓封面 1 張**（下載與雜湊都只這 1 張；`--max-photos` 可調）。
+- 去重比對**不使用照片**（移除 sha256/dHash 訊號與 shared_photos 證據）；比對改靠座標、地址、標題、坪數、價格、建號。封面照在 `housedb show` 直接顯示完整路徑（要看得到）。
+- HTML 快照**預設不保留**，開關在 Ed：`--keep-html` 或環境變數 `HOUSEDB_KEEP_HTML=1` 才存（存的是瘦身版）。不存時快照留「文字＋meta＋原始 HTML sha256 溯源」；`reparse` 無 HTML 時退回文字解析（既無 HTML 也無文字才報錯）。
+- 回填：`housedb compact` 新增刪 HTML 步驟（安全閘門：前後解析關鍵欄位必須相同）。實測 218 份快照 10.8→5.2 MB。
+- 每筆有效刊登現況：截圖 ~490 KB＋封面 ~165 KB＋快照 ~35 KB＋結構化 ~90 KB ≈ **0.78 MB**；5 萬筆推算 ~39 GB。目前最大開銷是整頁截圖（~66%）。

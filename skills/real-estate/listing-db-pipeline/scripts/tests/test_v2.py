@@ -172,7 +172,7 @@ def _jpeg(seed: int, quality: int) -> bytes:
     return buf.getvalue()
 
 
-def test_photos_saved_deduplicated_and_used_as_evidence(conn):
+def test_photos_cover_only_stored_and_not_compared(conn):
     pytest.importorskip("PIL")
     # 兩個頁面沒有座標、也沒有樓層：只靠路段和坪數，證據不足，只會進審核
     kw = dict(coords=(), floor=None, total=None, rooms=None, year=None)
@@ -180,22 +180,21 @@ def test_photos_saved_deduplicated_and_used_as_evidence(conn):
     b = add(conn, listing("sinyi", "PB", **kw))
     stats = dedupe(conn)
     assert prop(conn, a)["id"] != prop(conn, b)["id"] and stats["needs_review"] == 1
-    # 兩個平台放了同一組照片（各自重新壓縮過）→ 合併
+    # 封面照＋雜湊政策（Ed 12-04）：前 keep 張落盤，其餘只記雜湊；相同內容只存一份
     db.add_photos(conn, a, [{"url": "u1", "data": _jpeg(1, 90), "mime": "image/jpeg"},
                             {"url": "u2", "data": _jpeg(2, 90), "mime": "image/jpeg"}], None)
     db.add_photos(conn, b, [{"url": "v1", "data": _jpeg(1, 60), "mime": "image/jpeg"},
                             {"url": "v2", "data": _jpeg(2, 60), "mime": "image/jpeg"},
-                            {"url": "v3", "data": _jpeg(1, 90), "mime": "image/jpeg"}], None)  # 和 a 完全相同的一張
+                            {"url": "v3", "data": _jpeg(1, 90), "mime": "image/jpeg"}], None)  # 和 a 封面相同
     conn.commit()
-    assert conn.execute("SELECT COUNT(*) FROM photo").fetchone()[0] == 4       # 相同內容只存一份
+    assert conn.execute("SELECT COUNT(*) FROM photo").fetchone()[0] == 4
+    assert conn.execute("SELECT COUNT(*) FROM photo WHERE stored=1").fetchone()[0] == 2   # 兩張封面
+    assert len(list((conn.data_dir / "media").rglob("*.jpg"))) == 2
+    # 照片不參與比對（Ed 12-04）：即使兩平台放了同一組照片，仍不合并、detail 無照片訊號
     dedupe(conn)
-    assert prop(conn, a)["id"] == prop(conn, b)["id"]
-    pair = conn.execute("SELECT detail FROM match_pair").fetchone()[0]
-    assert json.loads(pair)["shared_photos"] >= 2
-    files = list((conn.data_dir / "media").rglob("*.jpg"))
-    # 封面照政策（Ed 12-04）：每個刊登只落地第一張；其餘留雜湊（比對仍生效，上面已驗證合併）
-    assert len(files) == 2
-    assert conn.execute("SELECT COUNT(*) FROM photo WHERE stored=1").fetchone()[0] == 2
+    assert prop(conn, a)["id"] != prop(conn, b)["id"]
+    for r in conn.execute("SELECT detail FROM match_pair").fetchall():
+        assert "shared_photos" not in json.loads(r[0])
 
 
 # ---------------------------------------------------------------- 完整資訊

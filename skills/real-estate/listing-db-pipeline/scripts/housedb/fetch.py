@@ -79,7 +79,7 @@ class BrowserFetcher:
 
     def __init__(self, delay: tuple[float, float] = (3.0, 6.0), headless: bool = True,
                  timeout_ms: int = 45_000, context_options: dict | None = None,
-                 screenshot: bool = True, max_photos: int = 40, keep_photos: int = 1,
+                 screenshot: bool = True, max_photos: int = 1, keep_photos: int = 1,
                  backend: str = "render", robots: RobotsGate | None = None):
         if backend not in ("auto", "render"):
             raise ValueError(f"backend 必須是 'auto' 或 'render'：{backend}")
@@ -220,7 +220,7 @@ def fetch_one(ctx, url: str, timeout_ms: int, scrolls: int = 1, screenshot: bool
     def on_response(resp):
         try:
             if resp.request.resource_type == "image":
-                if len(images) < 120 and resp.ok:
+                if len(images) < 24 and resp.ok:
                     body = resp.body()
                     if MIN_PHOTO_BYTES <= len(body) <= MAX_PHOTO_BYTES:
                         images[resp.url] = (body, (resp.headers.get("content-type") or "").split(";")[0])

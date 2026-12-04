@@ -29,20 +29,21 @@ def test_slim_keeps_property_removes_controls():
     assert 'name="q"' not in s
 
 
-def test_save_snapshot_slims_and_keeps_provenance(tmp_path):
+def test_save_snapshot_html_switch(tmp_path):
+    """HTML 保留開關（Ed 12-04）：預設不保留 HTML，只留文字＋溯源；keep_html 才存瘦身版。"""
+    import hashlib
     snap = {"url": "u", "final_url": "u", "fetched_at": "2026-12-04T00:00:00+08:00",
             "html": PAGE, "text": "總價 3,200 萬"}
-    rel, sha, size = store.save_snapshot(tmp_path, 1, snap)
+    rel, sha, size = store.save_snapshot(tmp_path, 1, snap)          # 預設＝不保留
     loaded = store.load_snapshot(tmp_path, rel)
-    assert loaded["html_slimmed"] is True
-    assert loaded["html_original_bytes"] == len(PAGE.encode())
-    import hashlib
+    assert "html" not in loaded and loaded["text"] == "總價 3,200 萬"
     assert loaded["html_original_sha256"] == hashlib.sha256(PAGE.encode()).hexdigest()
-    assert "window.app" not in loaded["html"]
-    assert loaded["text"] == "總價 3,200 萬"
-    # 冪等：再瘦一次大小穩定
-    rel2, _, size2 = store.save_snapshot(tmp_path, 1, loaded)
-    assert size2 <= size
+    assert loaded["html_original_bytes"] == len(PAGE.encode())
+    rel2, _, size2 = store.save_snapshot(tmp_path, 2, snap, keep_html=True)
+    l2 = store.load_snapshot(tmp_path, rel2)
+    assert l2["html_slimmed"] is True and "window.app" not in l2["html"]
+    rel3, _, size3 = store.save_snapshot(tmp_path, 3, l2, keep_html=True)   # 冪等
+    assert size3 <= size2
 
 
 def test_save_screenshot_webp(tmp_path):

@@ -123,6 +123,8 @@ def _print_ingest(ok, failed):
 
 
 def cmd_fetch(conn, args):
+    if getattr(args, "keep_html", False):
+        os.environ["HOUSEDB_KEEP_HTML"] = "1"
     from .fetch import fetch_many  # 延遲載入，離線使用時不需要 Playwright
     items, fetch_failed = fetch_many(args.urls, headless=not args.headed,
                                      screenshot=not args.no_screenshot, photos=not args.no_photos)
@@ -170,6 +172,10 @@ def cmd_reparse(conn, args):
     for r in conn.execute("SELECT id, url, fetched_at FROM raw_page WHERE path IS NOT NULL ORDER BY id").fetchall():
         try:
             snap = db.load_raw(conn, r["id"])
+            if not snap.get("html") and not snap.get("text"):
+                failed.append({"raw_page_id": r["id"], "url": r["url"],
+                               "error": "快照既無 HTML 也無文字，無法重解析"})
+                continue
             d = parsers.parse(snap)
         except Exception as e:
             failed.append({"raw_page_id": r["id"], "url": r["url"], "error": f"{type(e).__name__}: {e}"})
@@ -221,7 +227,9 @@ def cmd_compact(conn, args):
         except Exception:
             n_skip += 1
             continue
-        if not slim.is_slimmed(snap):
+        if "html" not in snap and slim.is_slimmed(snap):
+            pass   # 已瘦身且 HTML 已刪除：不需再處理
+        if "html" in snap and not slim.is_slimmed(snap):
             before = p.stat().st_size
             new = slim.slim_snapshot(snap)
             try:
@@ -251,6 +259,30 @@ def cmd_compact(conn, args):
                     conn.execute("UPDATE raw_page SET screenshot_path=? WHERE id=?",
                                  (str(npath.relative_to(data_dir)), r["id"]))
                     n_shot += 1
+    # HTML 刪除回填（Ed 12-04：預設不保留 HTML；瘦身閘門已於上方驗證過）
+    n_drop = saved_drop = 0
+    if not args.keep_html:
+        for r in rows:
+            p2 = data_dir / r["path"]
+            if not p2.exists():
+                continue
+            try:
+                snap = store.load_snapshot(data_dir, r["path"])
+            except Exception:
+                continue
+            if "html" not in snap:
+                continue
+            before = p2.stat().st_size
+            snap.pop("html")
+            path, sha, size = store.save_snapshot(data_dir, r["id"], snap, keep_html=False)
+            np = data_dir / path
+            if np.exists() and np != p2:
+                p2.unlink()
+            conn.execute("UPDATE raw_page SET path=?, sha256=?, bytes=? WHERE id=?",
+                         (path, sha, size, r["id"]))
+            saved_drop += max(0, before - size)
+            n_drop += 1
+        conn.commit()
     # 照片回填（Ed 12-04：只留封面照）：非封面且仍落盤的檔案刪除，雜湊與中繼資料保留
     n_photo = saved_photo = 0
     if not args.no_photos:
@@ -267,10 +299,11 @@ def cmd_compact(conn, args):
             n_photo += 1
     conn.commit()
     emit({"snapshots_slimmed": n_slime, "snapshots_skipped": n_skip, "screenshots_converted": n_shot,
-          "photos_pruned": n_photo,
+          "html_dropped": n_drop, "photos_pruned": n_photo,
           "saved_snapshot_bytes": saved_snap, "saved_screenshot_bytes": saved_shot,
           "saved_photo_bytes": saved_photo},
-         f"快照瘦身 {n_slime} 份（省 {saved_snap/1e6:.1f} MB），截圖轉 WebP {n_shot} 張（省 {saved_shot/1e6:.1f} MB）"
+         f"快照瘦身 {n_slime} 份（省 {saved_snap/1e6:.1f} MB），刪 HTML {n_drop} 份（省 {saved_drop/1e6:.1f} MB），"
+         f"截圖轉 WebP {n_shot} 張（省 {saved_shot/1e6:.1f} MB）"
          + (f"，刪除非封面照 {n_photo} 張（省 {saved_photo/1e6:.1f} MB）" if not args.no_photos else "")
          + (f"，欄位不一致跳過 {n_skip} 份" if n_skip else "") + "。")
     return 0
@@ -738,6 +771,8 @@ def _crawl_text(r: dict) -> str:
 
 
 def cmd_crawl(conn, args):
+    if getattr(args, "keep_html", False):
+        os.environ["HOUSEDB_KEEP_HTML"] = "1"
     from .fetch import BrowserFetcher
     try:
         lo, hi = (float(x) for x in args.delay.split(","))
@@ -812,6 +847,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("compact", help="回填：既有快照 HTML 瘦身、截圖轉 WebP")
     p.add_argument("--no-screenshots", action="store_true", help="只瘦快照，不動截圖")
     p.add_argument("--no-photos", action="store_true", help="不動照片（預設刪除非封面照，雜湊保留）")
+    p.add_argument("--keep-html", action="store_true", help="快照保留瘦身版 HTML（預設刪除，Ed 12-04）")
     p = sub.add_parser("snapshot"); p.add_argument("listing_id", type=int, nargs="?")
     p.add_argument("--raw-page", type=int, help="原始頁面 ID（解析失敗的頁面用這個）"); p.add_argument("--out", required=True)
 
@@ -879,8 +915,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-pages", type=int, default=40); p.add_argument("--max-minutes", type=float, default=25)
     p.add_argument("--refresh-days", type=float, default=7, help="抓過幾天的物件要回頭更新（0 = 不更新）")
     p.add_argument("--delay", default="3,6", help="每頁間隔秒數「最短,最長」")
-    p.add_argument("--max-photos", type=int, default=40, help="每頁最多下載幾張照片（0 = 不下載）")
-    p.add_argument("--keep-photos", type=int, default=1, help="每頁落地幾張照片（預設 1＝只存封面照，其餘留雜湊做比對）")
+    p.add_argument("--max-photos", type=int, default=1, help="每頁抓取幾張照片（預設 1＝只抓封面照，Ed 12-04）")
+    p.add_argument("--keep-photos", type=int, default=1, help="每頁落地幾張照片（預設 1＝只存封面照）")
+    p.add_argument("--keep-html", action="store_true", help="快照保留瘦身版 HTML（預設不保留，Ed 12-04）")
     p.add_argument("--no-screenshot", action="store_true")
     p.add_argument("--save-dir", help="另存一份 snapshot JSON 的目錄（除錯用）")
     p.add_argument("--no-dedupe", action="store_true")
