@@ -51,6 +51,22 @@ def parse(snap: dict) -> dict:
     prev = re.search(r"前價\s*([\d,\.]+\s*萬)", text)
     if prev:
         d["extra"]["previous_price"] = N.to_yuan(prev.group(1))
+    # 降價 UI 沒寫「總價」時：從「建坪單價…」列之後的價區讀現價（舊價＋降幅%＋現價）
+    if d["price"] is None:
+        hu = re.search(r"建坪單價(.{0,150})", text, re.S)
+        if hu:
+            w = hu.group(1)
+            mu = re.search(r"([\d,]+(?:\.\d+)?)\s*萬/坪", w)
+            if mu and d.get("unit_price") is None:
+                d["unit_price"] = N.to_yuan(mu.group(1) + "萬")
+            m2 = re.search(r"([\d,]+(?:\.\d+)?)萬\s*[\d.]+\%\s*([\d,]+(?:\.\d+)?)萬", w)
+            if m2:
+                d["price"] = N.to_yuan(m2.group(2) + "萬")
+                d["extra"].setdefault("previous_price", N.to_yuan(m2.group(1) + "萬"))
+            else:
+                m1 = re.search(r"萬/坪\s*([\d,]+(?:\.\d+)?)萬", w)
+                if m1:
+                    d["price"] = N.to_yuan(m1.group(1) + "萬")
     for key, labels in {"store": ["所屬門市"], "orientation": ["建物朝向"],
                         "structure": ["建物結構"], "units_per_floor": ["該層戶數"],
                         "management_fee": ["管理費"]}.items():
