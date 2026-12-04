@@ -57,16 +57,23 @@ def parse(snap: dict) -> dict:
         if hu:
             w = hu.group(1)
             mu = re.search(r"([\d,]+(?:\.\d+)?)\s*萬/坪", w)
-            if mu and d.get("unit_price") is None:
-                d["unit_price"] = N.to_yuan(mu.group(1) + "萬")
-            m2 = re.search(r"([\d,]+(?:\.\d+)?)萬\s*[\d.]+\%\s*([\d,]+(?:\.\d+)?)萬", w)
-            if m2:
-                d["price"] = N.to_yuan(m2.group(2) + "萬")
-                d["extra"].setdefault("previous_price", N.to_yuan(m2.group(1) + "萬"))
+            if mu:
+                if d.get("unit_price") is None:
+                    d["unit_price"] = N.to_yuan(mu.group(1) + "萬")
+                m2 = re.search(r"([\d,]+(?:\.\d+)?)萬\s*[\d.]+\%\s*([\d,]+(?:\.\d+)?)萬", w)
+                if m2:
+                    d["price"] = N.to_yuan(m2.group(2) + "萬")
+                    d["extra"].setdefault("previous_price", N.to_yuan(m2.group(1) + "萬"))
+                else:
+                    m1 = re.search(r"萬/坪\s*([\d,]+(?:\.\d+)?)萬", w)
+                    if m1:
+                        d["price"] = N.to_yuan(m1.group(1) + "萬")
             else:
-                m1 = re.search(r"萬/坪\s*([\d,]+(?:\.\d+)?)萬", w)
-                if m1:
-                    d["price"] = N.to_yuan(m1.group(1) + "萬")
+                # 單價「詳洽經紀人員」：現價直列在標籤後、區塊以「一鍵清空」收尾
+                w2 = re.split(r"一鍵清空|AI 講房", w)[0]
+                m0 = re.search(r"([\d,]+(?:\.\d+)?)萬", w2)
+                if m0:
+                    d["price"] = N.to_yuan(m0.group(1) + "萬")
     for key, labels in {"store": ["所屬門市"], "orientation": ["建物朝向"],
                         "structure": ["建物結構"], "units_per_floor": ["該層戶數"],
                         "management_fee": ["管理費"]}.items():
