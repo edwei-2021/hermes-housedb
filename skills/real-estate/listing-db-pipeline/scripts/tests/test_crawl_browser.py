@@ -122,4 +122,6 @@ def test_crawl_list_to_details_in_real_browser(tmp_path):
     assert r["photos"] == 4
     assert conn.execute("SELECT COUNT(*) FROM photo").fetchone()[0] == 2
     assert conn.execute("SELECT COUNT(*) FROM listing_photo").fetchone()[0] == 4
-    assert len(list((tmp_path / "media").rglob("*.jpg"))) == 2
+    # 封面照政策（Ed 12-04）：每個刊登只落地第一張；兩頁封面相同 → 落盤 1 份，但 photo 列仍 2、關聯仍 4
+    assert len(list((tmp_path / "media").rglob("*.jpg"))) == 1
+    assert conn.execute("SELECT COUNT(*) FROM photo WHERE stored=1").fetchone()[0] == 1

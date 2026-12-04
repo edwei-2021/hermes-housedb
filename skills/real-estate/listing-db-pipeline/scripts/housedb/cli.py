@@ -251,10 +251,27 @@ def cmd_compact(conn, args):
                     conn.execute("UPDATE raw_page SET screenshot_path=? WHERE id=?",
                                  (str(npath.relative_to(data_dir)), r["id"]))
                     n_shot += 1
+    # 照片回填（Ed 12-04：只留封面照）：非封面且仍落盤的檔案刪除，雜湊與中繼資料保留
+    n_photo = saved_photo = 0
+    if not args.no_photos:
+        keepers = {r[0] for r in conn.execute(
+            "SELECT DISTINCT photo_id FROM listing_photo WHERE position = 0")}
+        for r in conn.execute("SELECT id, path FROM photo WHERE stored = 1").fetchall():
+            if r[0] in keepers:
+                continue
+            fp = data_dir / r[1] if r[1] else None
+            if fp and fp.exists():
+                saved_photo += fp.stat().st_size
+                fp.unlink()
+            conn.execute("UPDATE photo SET stored = 0, path = '' WHERE id = ?", (r[0],))
+            n_photo += 1
     conn.commit()
     emit({"snapshots_slimmed": n_slime, "snapshots_skipped": n_skip, "screenshots_converted": n_shot,
-          "saved_snapshot_bytes": saved_snap, "saved_screenshot_bytes": saved_shot},
+          "photos_pruned": n_photo,
+          "saved_snapshot_bytes": saved_snap, "saved_screenshot_bytes": saved_shot,
+          "saved_photo_bytes": saved_photo},
          f"快照瘦身 {n_slime} 份（省 {saved_snap/1e6:.1f} MB），截圖轉 WebP {n_shot} 張（省 {saved_shot/1e6:.1f} MB）"
+         + (f"，刪除非封面照 {n_photo} 張（省 {saved_photo/1e6:.1f} MB）" if not args.no_photos else "")
          + (f"，欄位不一致跳過 {n_skip} 份" if n_skip else "") + "。")
     return 0
 
@@ -727,7 +744,8 @@ def cmd_crawl(conn, args):
     except ValueError:
         return fail("--delay 格式為「最短,最長」秒數，例如 3,6")
     r = crawl.run(conn, lambda: BrowserFetcher(delay=(lo, hi), headless=not args.headed,
-                                               screenshot=not args.no_screenshot, max_photos=args.max_photos),
+                                               screenshot=not args.no_screenshot, max_photos=args.max_photos,
+                                               keep_photos=getattr(args, "keep_photos", 1)),
                   db_path=str(Path(args.db).expanduser()), max_pages=args.max_pages,
                   max_minutes=args.max_minutes, refresh_days=args.refresh_days,
                   save_dir=args.save_dir, dedupe=not args.no_dedupe, photos=args.max_photos > 0)
@@ -793,6 +811,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("reparse")
     p = sub.add_parser("compact", help="回填：既有快照 HTML 瘦身、截圖轉 WebP")
     p.add_argument("--no-screenshots", action="store_true", help="只瘦快照，不動截圖")
+    p.add_argument("--no-photos", action="store_true", help="不動照片（預設刪除非封面照，雜湊保留）")
     p = sub.add_parser("snapshot"); p.add_argument("listing_id", type=int, nargs="?")
     p.add_argument("--raw-page", type=int, help="原始頁面 ID（解析失敗的頁面用這個）"); p.add_argument("--out", required=True)
 
@@ -861,6 +880,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--refresh-days", type=float, default=7, help="抓過幾天的物件要回頭更新（0 = 不更新）")
     p.add_argument("--delay", default="3,6", help="每頁間隔秒數「最短,最長」")
     p.add_argument("--max-photos", type=int, default=40, help="每頁最多下載幾張照片（0 = 不下載）")
+    p.add_argument("--keep-photos", type=int, default=1, help="每頁落地幾張照片（預設 1＝只存封面照，其餘留雜湊做比對）")
     p.add_argument("--no-screenshot", action="store_true")
     p.add_argument("--save-dir", help="另存一份 snapshot JSON 的目錄（除錯用）")
     p.add_argument("--no-dedupe", action="store_true")

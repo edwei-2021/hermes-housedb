@@ -126,16 +126,23 @@ def image_info(data: bytes) -> tuple[int | None, int | None, str | None]:
         return None, None, None
 
 
-def save_photo(data_dir: Path, data: bytes, mime: str | None) -> dict:
-    """寫入照片檔（同內容只存一份），回傳照片資訊。"""
+def photo_info(data: bytes, mime: str | None) -> dict:
+    """計算照片資訊但不寫檔（只要雜湊做比對时用，見 add_photos 的 keep 邏輯）。"""
     sha = hashlib.sha256(data).hexdigest()
     w, h, detected = image_info(data)
     mime = detected or (mime or "").split(";")[0].strip() or "application/octet-stream"
-    ext = MIME_EXT.get(mime, "bin")
-    d = Path(data_dir) / "media" / sha[:2]
+    return {"sha256": sha, "path": None, "bytes": len(data), "mime": mime,
+            "width": w, "height": h, "dhash": dhash(data)}
+
+
+def save_photo(data_dir: Path, data: bytes, mime: str | None) -> dict:
+    """寫入照片檔（同內容只存一份），回傳照片資訊。"""
+    info = photo_info(data, mime)
+    ext = MIME_EXT.get(info["mime"], "bin")
+    d = Path(data_dir) / "media" / info["sha256"][:2]
     d.mkdir(parents=True, exist_ok=True)
-    path = d / f"{sha}.{ext}"
+    path = d / f"{info['sha256']}.{ext}"
     if not path.exists():
         path.write_bytes(data)
-    return {"sha256": sha, "path": str(path.relative_to(data_dir)), "bytes": len(data), "mime": mime,
-            "width": w, "height": h, "dhash": dhash(data)}
+    info["path"] = str(path.relative_to(data_dir))
+    return info

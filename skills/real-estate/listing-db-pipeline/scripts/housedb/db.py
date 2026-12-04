@@ -213,6 +213,9 @@ def _migrate(conn) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(property)")}
     if "area_basis" not in cols:
         conn.execute("ALTER TABLE property ADD COLUMN area_basis TEXT")
+    pcols = {r[1] for r in conn.execute("PRAGMA table_info(photo)")}
+    if "stored" not in pcols:      # 1=檔案落盤（封面照）；0=只留雜湊與中繼資料，檔案不落地
+        conn.execute("ALTER TABLE photo ADD COLUMN stored INTEGER NOT NULL DEFAULT 1")
 
 DOC_TEXT_LIMIT = 30_000   # 頁面文字放進全文索引的上限（完整內容仍在快照檔）
 
@@ -446,17 +449,32 @@ def refresh_doc(conn, listing_id: int, page_text: str | None = None) -> None:
 
 # ------------------------------------------------------------------ 照片
 
-def add_photos(conn, listing_id: int, photos: list[dict], raw_page_id: int | None) -> int:
-    """photos：[{url, data, mime}]。回傳新增的照片關聯數。"""
+def add_photos(conn, listing_id: int, photos: list[dict], raw_page_id: int | None, keep: int = 1) -> int:
+    """photos：[{url, data, mime}]。回傳新增的照片關聯數。
+
+    keep：前幾張落地存檔（預設 1＝只存封面照，Ed 12-04 決定）。其餘仍下載、
+    計算 sha256/dHash 記錄（跨平台比對與去重不受影響），但檔案不落盤 stored=0。
+    """
     n = 0
     for pos, p in enumerate(photos):
-        info = store.save_photo(conn.data_dir, p["data"], p.get("mime"))
+        data, mime = p["data"], p.get("mime")
+        if pos < keep:
+            info = store.save_photo(conn.data_dir, data, mime)
+            stored = 1
+        else:
+            info = store.photo_info(data, mime)
+            stored = 0
         conn.execute(
-            """INSERT OR IGNORE INTO photo (sha256, path, bytes, mime, width, height, dhash, created_at)
-               VALUES (?,?,?,?,?,?,?,?)""",
-            (info["sha256"], info["path"], info["bytes"], info["mime"], info["width"], info["height"],
-             info["dhash"], now()))
-        pid = conn.execute("SELECT id FROM photo WHERE sha256=?", (info["sha256"],)).fetchone()[0]
+            """INSERT OR IGNORE INTO photo (sha256, path, bytes, mime, width, height, dhash, created_at, stored)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (info["sha256"], info["path"] or "", info["bytes"], info["mime"], info["width"], info["height"],
+             info["dhash"], now(), stored))
+        row = conn.execute("SELECT id, stored, path FROM photo WHERE sha256=?", (info["sha256"],)).fetchone()
+        pid = row["id"]
+        if pos < keep and not row["stored"]:
+            # 之前只留雜湊、這次要落地（例如在別當封面照）：補寫檔案
+            info = store.save_photo(conn.data_dir, data, mime)
+            conn.execute("UPDATE photo SET path=?, stored=1 WHERE id=?", (info["path"], pid))
         cur = conn.execute(
             "INSERT OR IGNORE INTO listing_photo (listing_id, photo_id, url, position, raw_page_id) VALUES (?,?,?,?,?)",
             (listing_id, pid, p.get("url"), pos, raw_page_id))

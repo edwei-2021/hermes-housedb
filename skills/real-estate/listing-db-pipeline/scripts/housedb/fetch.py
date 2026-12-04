@@ -79,12 +79,13 @@ class BrowserFetcher:
 
     def __init__(self, delay: tuple[float, float] = (3.0, 6.0), headless: bool = True,
                  timeout_ms: int = 45_000, context_options: dict | None = None,
-                 screenshot: bool = True, max_photos: int = 40,
+                 screenshot: bool = True, max_photos: int = 40, keep_photos: int = 1,
                  backend: str = "render", robots: RobotsGate | None = None):
         if backend not in ("auto", "render"):
             raise ValueError(f"backend 必須是 'auto' 或 'render'：{backend}")
         self.delay, self.headless, self.timeout_ms = delay, headless, timeout_ms
         self.screenshot, self.max_photos = screenshot, max_photos
+        self.keep_photos = keep_photos   # 落地張數（1=只存封面照；其餘僅算雜湊）
         self.context_options = context_options or {}
         self.backend = backend
         self.robots = robots if robots is not None else RobotsGate()

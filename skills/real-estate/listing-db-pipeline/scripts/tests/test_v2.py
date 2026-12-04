@@ -193,7 +193,9 @@ def test_photos_saved_deduplicated_and_used_as_evidence(conn):
     pair = conn.execute("SELECT detail FROM match_pair").fetchone()[0]
     assert json.loads(pair)["shared_photos"] >= 2
     files = list((conn.data_dir / "media").rglob("*.jpg"))
-    assert len(files) == 4
+    # 封面照政策（Ed 12-04）：每個刊登只落地第一張；其餘留雜湊（比對仍生效，上面已驗證合併）
+    assert len(files) == 2
+    assert conn.execute("SELECT COUNT(*) FROM photo WHERE stored=1").fetchone()[0] == 2
 
 
 # ---------------------------------------------------------------- 完整資訊
