@@ -190,9 +190,12 @@ def test_photos_cover_only_stored_and_not_compared(conn):
     assert conn.execute("SELECT COUNT(*) FROM photo").fetchone()[0] == 4
     assert conn.execute("SELECT COUNT(*) FROM photo WHERE stored=1").fetchone()[0] == 2   # 兩張封面
     assert len(list((conn.data_dir / "media").rglob("*.jpg"))) == 2
-    # 照片不參與比對（Ed 12-04）：即使兩平台放了同一組照片，仍不合并、detail 無照片訊號
+    # 照片政策（Ed 12-05 修訂）：一般不比照片；但封面特徵值「剛好相同」可逕認相同 → 現在會合併
     dedupe(conn)
-    assert prop(conn, a)["id"] != prop(conn, b)["id"]
+    assert prop(conn, a)["id"] == prop(conn, b)["id"], "封面特徵值剛好相同：Ed 認定可逕認相同"
+    dup = a if conn.execute("SELECT duplicated FROM listing WHERE id=?", (a,)).fetchone()[0] else b
+    assert conn.execute("SELECT dedup_confidence FROM listing WHERE id=?", (dup,)).fetchone()[0] is not None, \
+        "重複記錄要有去重信心度"
     for r in conn.execute("SELECT detail FROM match_pair").fetchall():
         assert "shared_photos" not in json.loads(r[0])
 
