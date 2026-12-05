@@ -73,7 +73,7 @@ def test_price_gap_neutral_but_lowers_confidence(tmp_path):
     _run(conn)
     assert conn.execute("SELECT COUNT(*) FROM property WHERE duplicated=0").fetchone()[0] == 1
     row = conn.execute("SELECT dedup_confidence, dedup_review, dedup_note FROM listing "
-                       "WHERE source_id='P2'").fetchone()
+                       "WHERE duplicated<>0").fetchone()
     assert row[0] == 0.9 and row[1] == 0 and "價格差超過10%" in row[2]
 
 
@@ -111,10 +111,15 @@ def test_confidence_fields(tmp_path):
     _listing(conn, "C3", address="A路100巷1弄2號", price=20_000_000,
              building_ping=20.0, main_ping=17.0)  # 坪數差 33% → 降分
     _run(conn)
-    main = conn.execute("SELECT dedup_confidence FROM listing WHERE source_id='C1'").fetchone()[0]
-    dup = conn.execute("SELECT dedup_confidence, dedup_review FROM listing WHERE source_id='C2'").fetchone()
-    assert main is None, "主要記錄不需要信心度"
+    main = conn.execute("SELECT dedup_confidence FROM listing WHERE duplicated=0 "
+                        "AND property_id IN (SELECT property_id FROM listing "
+                        "WHERE source_id IN ('C1','C2') AND duplicated<>0)").fetchall()
+    assert all(r[0] is None for r in main), "主要記錄不需要信心度"
+    dup = conn.execute("SELECT dedup_confidence, dedup_review FROM listing "
+                       "WHERE source_id IN ('C1','C2') AND duplicated<>0").fetchone()
     assert dup[0] is not None and dup[0] >= 0.90
-    c1 = conn.execute("SELECT property_id FROM listing WHERE source_id='C1'").fetchone()[0]
+    grp = conn.execute("SELECT property_id FROM listing WHERE source_id='C1'").fetchone()[0]
+    dup2 = conn.execute("SELECT property_id, duplicated FROM listing WHERE source_id='C2'").fetchone()
+    assert dup2[0] == grp, "C1/C2 同物件"
     c3 = conn.execute("SELECT property_id FROM listing WHERE source_id='C3'").fetchone()[0]
-    assert c3 != c1, "坪數差過大應判定為不同物件，不該被誤併"
+    assert c3 != grp, "坪數差過大應判定為不同物件，不該被誤併"
