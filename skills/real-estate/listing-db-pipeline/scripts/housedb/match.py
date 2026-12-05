@@ -403,9 +403,9 @@ def run(conn: sqlite3.Connection, listings: list[dict], at: str | None = None) -
 
     used_props = set()
     for g in groups:
-        members = sorted((idx[i] for i in g),
-                         key=lambda m: SOURCE_PRIORITY.index(m["source"])
-                         if m["source"] in SOURCE_PRIORITY else 99)
+        cands = sorted((idx[i] for i in g), key=lambda m: m["id"])  # 預設先收錄在前，結果可重現
+        pm = lifecycle.pick_primary(cands)  # 主要紀錄與 lifecycle 選 primary 的規則一致（最新刊登為準）
+        members = ([pm] + [m for m in cands if m["id"] != pm["id"]]) if pm else cands
         existing = sorted(m["property_id"] for m in members
                           if m.get("property_id") and m["property_id"] not in used_props)
         merged = {f: _vote([m.get(f) for m in members], list(range(len(members))))
@@ -477,6 +477,11 @@ def run(conn: sqlite3.Connection, listings: list[dict], at: str | None = None) -
     life = lifecycle.refresh(conn, at=at)
     if promoted:
         life["duplicate_promoted"] = promoted
+    # 孤兒重複：duplicated 指向主要記錄，但本輪群組沒覆蓋到（主要記錄不在候Pair區）→
+    # 沒有本次配對證據，保守給低信心並標人工複核（Ed 2026-12-05 信心度規則收尾）。
+    conn.execute("UPDATE listing SET dedup_confidence=COALESCE(match_score, 0.55), "
+                 "dedup_review=1, dedup_note=COALESCE(dedup_note, '孤立重複：主要記錄本輪未複核') "
+                 "WHERE duplicated<>0 AND dedup_confidence IS NULL")
     conn.commit()
     # 高分但因群組衝突沒合併的配對，也要人工確認（例如缺樓層的刊登到底是哪一戶）
     for a, b in conflicts:
