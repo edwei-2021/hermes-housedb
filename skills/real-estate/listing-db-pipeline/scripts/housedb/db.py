@@ -204,6 +204,7 @@ FTS_SQL = """CREATE VIRTUAL TABLE IF NOT EXISTS listing_fts USING fts5(text, tok
 # 這些標準欄位存在 listing.attrs，供去重、合併標的物與搜尋使用
 ATTR_KEYS = [
     "building_ping", "main_ping", "balcony_ping", "public_ping", "land_ping",
+    "public_ratio", "public_ratio_est",
     "area_basis",
     "rooms", "halls", "baths", "floor", "total_floors", "built_year",
     "building_type", "usage", "parking", "city", "district", "road", "coords", "unit_price",

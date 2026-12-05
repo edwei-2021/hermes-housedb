@@ -29,7 +29,7 @@ KEY_FIELDS = ["price", "building_ping", "floor", "total_floors", "rooms",
 
 # LABELS 對照表可用的鍵。fill_common 依此填欄位
 LABEL_KEYS = ["price", "unit_price", "rent", "deposit", "building_ping", "main_ping",
-              "balcony_ping", "public_ping", "land_ping", "layout", "floor", "age",
+              "balcony_ping", "public_ping", "public_ratio", "land_ping", "layout", "floor", "age",
               "building_type", "usage", "parking", "address"]
 
 
@@ -276,6 +276,18 @@ def fill_common(d: dict, text: str, labels: dict, snap: dict) -> None:
     d["main_ping"] = N.to_ping(g("main_ping"))
     d["balcony_ping"] = N.to_ping(g("balcony_ping"))
     d["public_ping"] = N.to_ping(g("public_ping"))
+    # 公設比：頁面直接標示（「公設比：43%」）優先；缺值時推定並另存 *_est 欄
+    # （Ed 12-05：推定須標註，來源與公式記 docs/decisions.md，不得冒充直接值）
+    d["public_ratio"] = N.to_percent(g("public_ratio"))
+    d["public_ratio_est"] = None
+    if d["public_ratio"] is None:
+        bp = d.get("building_ping")
+        pq = d.get("public_ping")
+        mp = d.get("main_ping")
+        if bp and pq and 0 < pq < bp:
+            d["public_ratio_est"] = round(pq / bp, 3)          # 依頁面「共用部分」坪數折算
+        elif bp and mp and 0 < mp < bp:
+            d["public_ratio_est"] = round((bp - mp) / bp, 3)   # 上限推定：含陽台與牆，偏高
     d["land_ping"] = N.to_ping(g("land_ping"))
     d.update(N.parse_layout(g("layout")))
     d["floor"], d["total_floors"] = N.parse_floor(g("floor"))
@@ -289,6 +301,12 @@ def fill_common(d: dict, text: str, labels: dict, snap: dict) -> None:
     meta = snap.get("meta") or {}
     d["description"] = meta.get("description") or meta.get("og:description")
     d["raw_attrs"] = extract_kv(snap)
+    # 公設比同步進 listing_attr（中文鍵已在白名單），讓 show 與搜尋看得到；
+    # 推定值一律附「（推定）」後綴，不冒充頁面直接值（Ed 12-05）
+    if d.get("public_ratio") is not None:
+        d["raw_attrs"]["公設比"] = f"{d['public_ratio']:.0%}"
+    elif d.get("public_ratio_est") is not None:
+        d["raw_attrs"]["公設比"] = f"{d['public_ratio_est']:.0%}（推定）"
     d["_text"] = text
     d["parking"] = g("parking")
     addr = N.normalize_address(g("address") or "")
