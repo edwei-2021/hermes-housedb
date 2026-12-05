@@ -87,6 +87,13 @@ def to_ping(s: str | None) -> float | None:
     return None
 
 
+def to_percent(s: str | None) -> float | None:
+    """'43%' / '約 43％' → 0.43。沒有 % 符號的一律不認（避免拿坪數誤猜）。"""
+    s = clean(s)
+    m = re.search(r"(\d+(?:\.\d+)?)\s*[%％]", s)
+    return round(float(m.group(1)) / 100, 4) if m else None
+
+
 def area_basis_of(label: str | None) -> str | None:
     """從來源標籤判斷坪數口徑：'權狀'／'登記' → '權狀'；'使用' → '使用'；其他 → None（未知）。
 

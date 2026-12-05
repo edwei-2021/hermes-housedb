@@ -20,6 +20,7 @@ LABELS = {
     "main_ping": ["主建物"],
     "balcony_ping": ["陽台"],
     "public_ping": ["公設", "共用部分"],
+    "public_ratio": ["公設比"],
     "land_ping": ["土地坪數", "地坪"],
     "layout": ["格局"],
     "floor": ["樓層"],
