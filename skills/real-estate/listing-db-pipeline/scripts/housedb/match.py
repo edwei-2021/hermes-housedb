@@ -15,11 +15,16 @@ REVIEW_MIN = 0.60      # 介於 REVIEW_MIN 與 AUTO_MERGE 之間進人工審核
 BLOCK_RADIUS_M = 150   # blocking 半徑
 GRID = 0.002           # 約 200 公尺的網格，用來快速找鄰近候選
 
-WEIGHTS = {"distance": 0.30, "area": 0.25, "floor": 0.15,
-           "rooms": 0.10, "built_year": 0.10, "price": 0.10}
-PHOTO_WEIGHT = 0.30    # 兩個頁面有相同照片：很強的「同一個標的物」證據（只加分、不扣分）
-PHOTO_DHASH_MAX = 6    # 感知雜湊的漢明距離在此以內，視為同一張照片（重新壓縮、縮放過）
-ROAD_WEIGHT = 0.15     # 兩邊都沒有座標時，以路段相同代替距離（證據較弱）
+# Ed 2026-12-05 權重定案：坪數、土地、格局、街巷優先；價格中性（>10% 只降信心不影響分數）；
+# 照片不比，但封面特徵值「剛好相同」（sha256 或 dHash 完全相同）視為同一標的物的強證據。
+WEIGHTS = {"distance": 0.25, "area": 0.30, "floor": 0.10,
+           "layout": 0.20, "built_year": 0.10}
+PHOTO_EXACT_WEIGHT = 0.35  # 封面特徵值完全相同：強證據，只加分不扣分
+PHOTO_DHASH_MAX = 6        # 漢明距離 ≤6 只是「相近」，不計分、只記在明細供人工/AI 參考
+ROAD_WEIGHT = 0.20         # 兩邊都沒有座標時，以路段相同代替距離（證據較弱）
+LANE_WEIGHT = 0.15         # 同路段時巷/弄相同是強證據；兩邊都有巷弄且不同→直接否決
+PRICE_GAP_FLAG = 0.10      # 價格差超過 10%：不影響分數，但該筆重複的信心度減 0.1
+CONF_REVIEW_BELOW = 0.90   # 信心度低於此值的 duplicated 記錄標記為建議人工複核
 
 # 這些型態在不同平台常被混用，視為相容
 COMPATIBLE_TYPES = [{"電梯大樓", "華廈"}, {"公寓"}, {"透天厝", "別墅"}, {"套房"}]
@@ -103,6 +108,34 @@ _AREA_KIND_PAIRS = [("building", "building"), ("main_balcony", "main_balcony"), 
                     ("building", "main_balcony"), ("main_balcony", "building"), ("land", "land")]
 
 
+import re as _re
+_LANE_RE = _re.compile(r"(\d+巷|\d+弄)")
+
+
+def _lane(l: dict) -> str | None:
+    """從地址取最小的巷/弄層級，例如『復興北路662巷12弄3號』→『662巷12弄』。"""
+    addr = l.get("address") or ""
+    parts = _LANE_RE.findall(addr)
+    return "".join(parts) if parts else None
+
+
+def photo_exact(a: dict, b: dict) -> bool:
+    """封面特徵值剛好相同（sha256 或 dHash 完全相同）才算。"""
+    pa, pb = a.get("photos") or [], b.get("photos") or []
+    return any(sa == sb or (da and da == db_) for sa, da in pa for sb, db_ in pb)
+
+
+def photo_near(a: dict, b: dict) -> int:
+    """dHash 漢明距離 ≤6 的『相近』張數：不計分，只供明細參考。"""
+    pa, pb = a.get("photos") or [], b.get("photos") or []
+    n = 0
+    for sa, da in pa:
+        for sb, db_ in pb:
+            if sa != sb and da and db_ and hamming(da, db_) <= PHOTO_DHASH_MAX:
+                n += 1
+    return n
+
+
 def shared_photos(a: dict, b: dict) -> int:
     """兩個頁面共有幾張照片：內容雜湊相同，或感知雜湊相近。"""
     pa, pb = a.get("photos") or [], b.get("photos") or []
@@ -146,7 +179,7 @@ def score_pair(a: dict, b: dict) -> tuple[float, dict]:
     if not _types_compatible(a.get("building_type"), b.get("building_type")):
         return 0.0, {"veto": f"型態不同：{a.get('building_type')} vs {b.get('building_type')}"}
 
-    # 位置
+    # 位置：座標距離
     dist = min_distance(a, b)
     if dist != float("inf"):
         detail["distance_m"] = round(dist, 1)
@@ -155,6 +188,16 @@ def score_pair(a: dict, b: dict) -> tuple[float, dict]:
         same = a["road"] == b["road"] and (not a.get("district") or not b.get("district")
                                            or a["district"] == b["district"])
         sims["road"], weights["road"] = float(same), ROAD_WEIGHT
+
+    # 街巷層級：同路段時比巷/弄；兩邊都寫了卻不同 → 不同物件，直接否決
+    same_road = (a.get("road") and b.get("road") and a["road"] == b["road"]
+                 and (not a.get("district") or not b.get("district") or a["district"] == b["district"]))
+    if same_road:
+        la, lb = _lane(a), _lane(b)
+        if la and lb:
+            if la != lb:
+                return 0.0, {**detail, "veto": f"巷弄不同：{la} vs {lb}"}
+            sims["lane"], weights["lane"] = 1.0, LANE_WEIGHT
 
     # 坪數：同類型優先比；591 的「建坪」和信義的「主+陽」對公寓來說通常是同一個數字
     aa, ba = _areas(a), _areas(b)
@@ -174,11 +217,22 @@ def score_pair(a: dict, b: dict) -> tuple[float, dict]:
                       or a["total_floors"] == b["total_floors"])
         sims["floor"], weights["floor"] = (1.0 if same_total else 0.5), WEIGHTS["floor"]
 
+    # 格局（幾房幾廳幾衛）：Ed 指定為優先依據
+    layout_parts = []
     if a.get("rooms") is not None and b.get("rooms") is not None:
         diff = abs(a["rooms"] - b["rooms"])
         if diff > 1:
             return 0.0, {**detail, "veto": f"房數差 {diff}"}
-        sims["rooms"], weights["rooms"] = (1.0 if diff == 0 else 0.3), WEIGHTS["rooms"]
+        layout_parts.append(1.0 if diff == 0 else 0.3)
+        if a["rooms"] != b["rooms"]:
+            detail["rooms"] = f"{a['rooms']} vs {b['rooms']}"
+    for f in ("halls", "baths"):
+        if a.get(f) is not None and b.get(f) is not None:
+            layout_parts.append(1.0 if a[f] == b[f] else 0.2)
+            if a[f] != b[f]:
+                detail[f] = f"{a[f]} vs {b[f]}"
+    if layout_parts:
+        sims["layout"], weights["layout"] = sum(layout_parts) / len(layout_parts), WEIGHTS["layout"]
 
     if a.get("built_year") and b.get("built_year"):
         diff = abs(a["built_year"] - b["built_year"])
@@ -186,14 +240,22 @@ def score_pair(a: dict, b: dict) -> tuple[float, dict]:
             return 0.0, {**detail, "veto": f"屋齡差 {diff} 年"}
         sims["built_year"], weights["built_year"] = (1.0 if diff <= 1 else 0.5 if diff <= 3 else 0.0), WEIGHTS["built_year"]
 
-    # 價格權重低：同一間不同仲介開價常不同，也會降價；出售和出租之間不比價格
+    # 價格：Ed 12-05 決定——不作為相同與否的依據；只差價 >10% 記一筆，寫回時降信心度
     if (a["listing_type"] == b["listing_type"]
             and a.get("latest_price") and b.get("latest_price")):
         r = _rel(a["latest_price"], b["latest_price"])
         detail["price_diff"] = f"{r:.1%}"
-        sims["price"], weights["price"] = max(0.0, 1 - r / 0.15), WEIGHTS["price"]
+        if r > PRICE_GAP_FLAG:
+            detail["price_gap"] = round(r, 3)
 
-    # 照片：Ed 12-04 決定——比對不使用照片（只留一張封面照給人看，不參與分數）
+    # 照片：Ed 12-05 決定——一般不比照片；但封面特徵值「剛好相同」視為強證據（只加分）
+    if photo_exact(a, b):
+        sims["photo_exact"], weights["photo_exact"] = 1.0, PHOTO_EXACT_WEIGHT
+        detail["photo_exact"] = 1
+    else:
+        near = photo_near(a, b)
+        if near:
+            detail["photo_near"] = near
 
     total_w = sum(weights.values())
     if total_w == 0:
@@ -203,6 +265,9 @@ def score_pair(a: dict, b: dict) -> tuple[float, dict]:
     if total_w < 0.55:
         score = min(score, AUTO_MERGE - 0.01)
         detail["low_evidence"] = round(total_w, 2)
+    if sims.get("photo_exact"):
+        # 封面特徵值剛好相同：Ed 認定可逕認相同 → 保底進自動併入區（不受低證據上限限制）
+        score = max(score, AUTO_MERGE + 0.03)
     detail["sims"] = {k: round(v, 3) for k, v in sims.items()}
     return round(score, 4), detail
 
@@ -300,16 +365,29 @@ PROPERTY_FIELDS = ["kind", "city", "district", "road", "building_type", "floor",
                    "land_ping", "area_basis", "rooms", "halls", "baths"]
 
 
+def direct_decision_note(lid: int, group: set[int], notes: dict, decisions: dict) -> str | None:
+    """此刊登與同群任何記錄有直接的人工/AI same 判定時，回傳該判定備註。"""
+    for o in group:
+        if o == lid:
+            continue
+        key = (min(lid, o), max(lid, o))
+        if decisions.get(key) == 1:
+            return notes.get(key, "人工/AI 判定")
+    return None
+
+
 def run(conn: sqlite3.Connection, listings: list[dict], at: str | None = None) -> dict:
     idx = {l["id"]: l for l in listings}
     pairs = candidate_pairs(listings)
     n_pairs = len(pairs)
     scored = {}
+    score_detail: dict[tuple[int, int], dict] = {}
     conn.execute("DELETE FROM match_pair")
     rows = []
     for a, b in pairs:
         s, det = score_pair(idx[a], idx[b])
         scored[(a, b)] = s
+        score_detail[(a, b)] = det
         rows.append((a, b, s, json.dumps(det, ensure_ascii=False)))
         if len(rows) >= 20_000:          # 分批寫入，避免整批明細同時留在記憶體
             conn.executemany("INSERT INTO match_pair (a, b, score, detail) VALUES (?,?,?,?)", rows)
@@ -318,6 +396,8 @@ def run(conn: sqlite3.Connection, listings: list[dict], at: str | None = None) -
     del rows, pairs
 
     decisions = {(r["a"], r["b"]): r["same"] for r in conn.execute("SELECT * FROM match_decision")}
+    decision_notes = {(r["a"], r["b"]): (r["note"] or "人工/AI 判定")
+                      for r in conn.execute("SELECT * FROM match_decision")}
     conflicts: list = []
     groups = cluster(listings, scored, decisions, conflicts)
 
@@ -349,11 +429,45 @@ def run(conn: sqlite3.Connection, listings: list[dict], at: str | None = None) -
                 f"INSERT INTO property ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                 [merged[c] for c in cols]).lastrowid
         used_props.add(pid)
-        for m in members:
-            best = max((scored.get((min(m["id"], o), max(m["id"], o)), 0.0)
-                        for o in g if o != m["id"]), default=None)
-            conn.execute("UPDATE listing SET property_id=?, match_score=? WHERE id=?",
-                         (pid, best, m["id"]))
+        # Ed 2026-12-05：去重信心度。主要記錄 NULL；重複記錄取「與同群其他記錄的最高配對分」，
+        # 價格差 >10% 扣 0.1；人工/AI 判定 same 的給 0.95。低於 0.90 標 dedup_review=1 建議人工複核。
+        confidences: dict[int, float] = {}
+        for i, m in enumerate(members):
+            if i == 0:
+                conn.execute("UPDATE listing SET property_id=?, match_score=?, "
+                             "dedup_confidence=NULL, dedup_review=0, dedup_note=NULL WHERE id=?",
+                             (pid, None, m["id"]))
+                continue
+            best, gap = None, False
+            for o in g:
+                if o == m["id"]:
+                    continue
+                key = (min(m["id"], o), max(m["id"], o))
+                s = scored.get(key)
+                if s is not None and (best is None or s > best):
+                    best = s
+                    gap = bool(score_detail.get(key, {}).get("price_gap"))
+            note = None
+            jnote = direct_decision_note(m["id"], g, decision_notes, decisions)
+            if jnote is not None:
+                best = max(best or 0.0, 0.95)
+                note = jnote
+            if best is None:
+                best, note = 0.80, note or "經遞移鏈併入，無直接配對證據"
+            if gap:
+                best = max(0.0, best - 0.1)
+                note = (note + "；" if note else "") + "價格差超過10%，信心度已扣0.1"
+            best = round(min(best, 1.0), 2)
+            confidences[m["id"]] = best
+            conn.execute("UPDATE listing SET property_id=?, match_score=?, "
+                         "dedup_confidence=?, dedup_review=?, dedup_note=? WHERE id=?",
+                         (pid, best, best, 1 if best < CONF_REVIEW_BELOW else 0, note, m["id"]))
+        for other in [o for o in existing[1:] if o]:
+            oconf = [confidences[m["id"]] for m in members
+                     if m.get("property_id") == other and m["id"] in confidences]
+            if oconf:
+                conn.execute("UPDATE property SET dedup_confidence=? WHERE id=?",
+                             (min(oconf), other))
 
     # （原本這裡會 DELETE 沒有刊登的標的物；Ed 2026-12-04 軟去重後改為保留：
     #   重複的標的紀錄仍留在庫裡，以 duplicated 指向主要紀錄，下架網址紀錄永不刪除。）
@@ -370,5 +484,7 @@ def run(conn: sqlite3.Connection, listings: list[dict], at: str | None = None) -
                      "WHERE a=? AND b=?", (a, b))
     conn.commit()
     review = sum(1 for p, s in scored.items() if REVIEW_MIN <= s < AUTO_MERGE and p not in decisions)
+    low_conf = conn.execute("SELECT COUNT(*) FROM listing WHERE dedup_review=1").fetchone()[0]
     return {"listings": len(listings), "candidate_pairs": n_pairs,
-            "properties": len(groups), "needs_review": review + len(conflicts), "lifecycle": life}
+            "properties": len(groups), "needs_review": review + len(conflicts),
+            "low_conf_dups": low_conf, "lifecycle": life}
