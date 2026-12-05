@@ -492,6 +492,51 @@ def cmd_review(conn, args):
     return 0
 
 
+def cmd_dups(conn, args):
+    """重複記錄的「去重信心度」清單（Ed 2026-12-05）：預設只列低信心（<0.90）建議人工複核的。"""
+    where = "WHERE l.dedup_review=1" if args.low_only else "WHERE l.duplicated<>0"
+    rows = conn.execute(
+        f"""SELECT l.id, l.duplicated, l.source, l.source_id, l.url,
+                   l.dedup_confidence, l.dedup_note,
+                   m.source sm, m.source_id mi,
+                   s1.price p1, s2.price p2,
+                   json_extract(l.attrs,'$.address') addr,
+                   json_extract(l.attrs,'$.building_ping') ping,
+                   json_extract(l.attrs,'$.floor') fl,
+                   json_extract(l.attrs,'$.rooms') rm,
+                   json_extract(l.attrs,'$.halls') hl,
+                   json_extract(l.attrs,'$.baths') ba
+            FROM listing l
+            JOIN listing m ON m.id = l.duplicated
+            LEFT JOIN listing_snapshot s1 ON s1.id = (SELECT id FROM listing_snapshot
+                WHERE listing_id=l.id ORDER BY fetched_at DESC, id DESC LIMIT 1)
+            LEFT JOIN listing_snapshot s2 ON s2.id = (SELECT id FROM listing_snapshot
+                WHERE listing_id=m.id ORDER BY fetched_at DESC, id DESC LIMIT 1)
+            {where} ORDER BY l.dedup_confidence ASC LIMIT ?""", (args.limit,)).fetchall()
+    if not rows:
+        emit([], "沒有需要人工複核的重複記錄（信心度都夠高）")
+        return 0
+    lines = [f"低信心重複 {len(rows)} 筆（信心度由 {rows[0]['dedup_confidence']} 起，共 {args.limit} 上限）："
+             if args.low_only else f"重複記錄 {len(rows)} 筆："]
+    for r in rows:
+        layout = "、".join(x for x in (
+            f"{r['rm']}房" if r["rm"] is not None else None,
+            f"{r['hl']}廳" if r["hl"] is not None else None,
+            f"{r['ba']}衛" if r["ba"] is not None else None) if x)
+        ev = "、".join(x for x in (
+            f"地址 {r['addr']}" if r["addr"] else None,
+            f"{r['ping']}坪" if r["ping"] else None,
+            f"{r['fl']}樓" if r["fl"] else None,
+            layout or None,
+            f"價 {r['p1']:,}" if r["p1"] else None) if x)
+        lines.append(
+            f"#{r['id']} {r['source']}:{r['source_id']} 信心 {r['dedup_confidence'] or '?'}｜"
+            f"併入 #{r['duplicated']} {r['sm']}:{r['mi']}｜{ev}"
+            + (f"｜{r['dedup_note']}" if r["dedup_note"] else ""))
+    emit([dict(r) for r in rows], "\n".join(lines))
+    return 0
+
+
 def cmd_label(conn, args):
     a, b = sorted((args.a, args.b))
     if conn.execute("SELECT COUNT(*) FROM listing WHERE id IN (?,?)", (a, b)).fetchone()[0] != 2:
@@ -787,7 +832,9 @@ def _crawl_text(r: dict) -> str:
         lines.append(r["note"])
     if r.get("dedupe"):
         d = r["dedupe"]
-        lines.append(f"去重後共 {d['properties']:,} 個標的物" + (f"，{d['needs_review']} 組待審核" if d["needs_review"] else ""))
+        lines.append(f"去重後共 {d['properties']:,} 個標的物" + (f"，{d['needs_review']} 組待審核" if d["needs_review"] else "")
+                     + (f"，重複記錄中 {d.get('low_conf_dups', 0):,} 筆低信心（<0.90）建議人工複核"
+                        if d.get("low_conf_dups") else ""))
     lines.append(f"佇列剩 {r['queue_due']:,} 筆")
     return "\n".join(lines)
 
@@ -887,6 +934,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("listing", type=int); p.add_argument("--reason", default="手動標記")
     p.add_argument("--undo", action="store_true", help="取消標記，恢復為刊登中")
     sub.add_parser("review")
+    p = sub.add_parser("dups", help="重複記錄的去重信心度清單（預設只列低信心<0.90）")
+    p.add_argument("--all", dest="low_only", action="store_false", help="列全部重複記錄")
+    p.add_argument("--limit", type=int, default=50)
+    p.set_defaults(low_only=True)
     p = sub.add_parser("label"); p.add_argument("a", type=int); p.add_argument("b", type=int)
     p.add_argument("decision", choices=["same", "different"]); p.add_argument("--note", help="判定理由（建議必填）")
     sub.add_parser("decisions")
@@ -962,7 +1013,7 @@ def build_parser() -> argparse.ArgumentParser:
 HANDLERS = {"fetch": cmd_fetch, "ingest": cmd_ingest, "inspect": cmd_inspect, "reparse": cmd_reparse,
             "compact": cmd_compact, "cleanup-attrs": cmd_cleanup_attrs,
             "snapshot": cmd_snapshot, "dedupe": cmd_dedupe, "show": cmd_show, "events": cmd_events, "gone": cmd_gone,
-            "review": cmd_review, "label": cmd_label, "decisions": cmd_decisions, "report": cmd_report,
+            "review": cmd_review, "dups": cmd_dups, "label": cmd_label, "decisions": cmd_decisions, "report": cmd_report,
             "search": cmd_search, "need": cmd_need, "attr": cmd_attr, "ai": cmd_ai, "queue": cmd_queue,
             "seed": cmd_seed, "crawl": cmd_crawl, "changes": cmd_changes, "sites": cmd_sites}
 

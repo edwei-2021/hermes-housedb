@@ -223,6 +223,15 @@ def _migrate(conn) -> None:
     lcols = {r[1] for r in conn.execute("PRAGMA table_info(listing)")}
     if "duplicated" not in lcols:
         conn.execute("ALTER TABLE listing ADD COLUMN duplicated INTEGER NOT NULL DEFAULT 0")
+    # Ed 2026-12-05：去重信心度。duplicated 的低信心記錄標 dedup_review=1 建議人工複核。
+    if "dedup_confidence" not in lcols:
+        conn.execute("ALTER TABLE listing ADD COLUMN dedup_confidence REAL")
+    if "dedup_review" not in lcols:
+        conn.execute("ALTER TABLE listing ADD COLUMN dedup_review INTEGER NOT NULL DEFAULT 0")
+    if "dedup_note" not in lcols:
+        conn.execute("ALTER TABLE listing ADD COLUMN dedup_note TEXT")
+    if "dedup_confidence" not in cols:
+        conn.execute("ALTER TABLE property ADD COLUMN dedup_confidence REAL")
 
 DOC_TEXT_LIMIT = 30_000   # 頁面文字放進全文索引的上限（完整內容仍在快照檔）
 
