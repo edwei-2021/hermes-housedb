@@ -78,3 +78,10 @@ SPA 列表種子只拿第一屏（中山 1500–3500 萬在庫 33 件 vs 591 實
 - 信義列表種子用 `{page}` 路徑分頁（`/buy/list/taipei-city/{zip}-zip/{page}`），先導航頁再逐頁。
 - 台積電近距/獲利空間比率屬報告層，不在資料層閘門（池只掃條件、不加比率預篩，Ed 11-07 池規則）。
 - 1127A 中心 3km 內士林/北投/南港由既有 cron 的 3km 掃描繼續覆蓋，不進本聯集池（Ed 未点名，避免範圍膨脹）。
+
+## 2026-12-06 多工作程併行擷取（Ed 指令：回填提速至 ≥1200 頁/小時）
+- `pick_next(claim=True)`：先挑再以 `WHERE url=? AND status IN ('pending','suspect')` 條件 UPDATE 搶佔，搶不到換下一筆；認領立即 commit（抓頁數秒期間不持 WAL 寫入鎖，否則工作程互鎖 5s busy timeout 觸頂）。不用 UPDATE…RETURNING 單步：它回傳更新後的列，會把認領前 pending/suspect 蓋掉，gone 二次確認邏輯需要原狀態（以 dict 覆寫 status 回傳）。
+- 認領時 attempts+1（`_retry_later` 改用 item["attempts"] 現值）；所有失敗路徑把 status 放回 pending（退避/被擋）或 failed/paused/suspect/gone（語義態），不留leased。
+- `CrawlLock` 鎖檔加 `HOUSEDB_WORKER` 後綴：多程各持各鎖；佇列安全由原子認領保證。
+- 崩潰遺留 leased 超過 60 分鐘在 run() 開頭自動回收。
+- 併行數 3、延遲 1,2 秒（延遲是每程各自計時；SPA 渲染 5–7s 是主要成本，3 程 ≈1200–1500 頁/時）。robot 檔每程各取一次（3 倍 robots.txt 請求，可接受）。
