@@ -8,6 +8,8 @@ Ed 2026-12-04 決定：591 種子從「SPA 列表第一屏」改成官方列表 
     bff591://sale/list?regionid=1&section=3&type=2&category=1&price=1500_3500
     regionid 1=台北市；section 為行政區代碼；price「最低_最高」单位萬；
     category=1 為住宅（價格篩選只對住宅有意義）。
+    xkind=8 為客戶端過濾：只保留列表 items 中 kind=8（車位）的掛牌；
+    這個參數不會送進 API（1127A 車位掃法，Ed 2026-12-06 聯集全覆蓋）。
 """
 import json
 import random
@@ -63,13 +65,18 @@ def detail_urls(params: dict, *, gate=None, delay=(2.0, 4.0), max_items: int | N
         ok, reason = gate.allow(API)
         if not ok:
             raise PermissionError(f"robots.txt 不允許 {API}：{reason}")
+    # xkind 是客戶端過濾參數（例如 8=車位），不送進 API
+    kinds = {int(x) for x in str(params.get("xkind") or "").split(",") if x.strip().isdigit()}
+    qparams = {k: v for k, v in params.items() if k != "xkind"}
     urls, seen, first, total = [], set(), 0, None
     while (total is None or first < total) and first < page_limit * 40:
-        t, items = fetch_page(params, first)
+        t, items = fetch_page(qparams, first)
         if total is None:
             total = t
         for it in items:
             if it.get("is_pro_advertisement") or it.get("embed_ad"):
+                continue
+            if kinds and int(it.get("kind") or 0) not in kinds:
                 continue
             u = detail_url(it)
             if u and u not in seen:

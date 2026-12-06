@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import bff591, db, lifecycle, match, parsers, robots, store
+from . import bff591, db, lifecycle, match, parsers, robots, spa591, store
 from .query import lookup_listing
 
 PRIORITY_USER = 10       # 使用者指定的網址
@@ -107,7 +107,8 @@ def expand_seeds(conn, now: datetime, *, bff_expand: Callable | None = None,
     """把到期的種子展開加入佇列。
 
     普通種子展開成列表頁網址；`bff591://` 種子直接走官方列表 API 分頁，
-    把價格帶內所有掛牌的詳情頁網址一次排入（已抓過的不重排，Ed 2026-12-04）。
+    把價格帶內所有掛牌的詳情頁網址一次排入（已抓過的不重排，Ed 2026-12-04）；
+    `spa591rent://` 種子走 591 租屋列表 HTML 分頁（套件/車位，Ed 2026-12-06）。
     """
     n = 0
     for s in conn.execute("SELECT * FROM crawl_seed WHERE enabled = 1").fetchall():
@@ -128,6 +129,21 @@ def expand_seeds(conn, now: datetime, *, bff_expand: Callable | None = None,
                            f"{iso(now)}：591 列表 {total} 筆，排入新網址 {res['added']}")
             except PermissionError as e:
                 _set_state(conn, f"bff_seed_{s['id']}", f"{iso(now)}：{e}")
+            conn.execute("UPDATE crawl_seed SET last_run_at = ? WHERE id = ?", (iso(now), s["id"]))
+            continue
+        if s["url_template"].startswith("spa591rent://"):
+            # 591 租屋列表（SPA SSR HTML）：套件/車位全覆蓋（Ed 2026-12-06）
+            try:
+                gate = bff_gate if bff_gate is not None else robots.RobotsGate()
+                total, urls = spa591.detail_urls(
+                    spa591.params_from_template(s["url_template"]), gate=gate)
+                res = enqueue(conn, urls, priority=PRIORITY_LIST, seed_id=s["id"],
+                              requeue_done=False, now=now)
+                n += res["added"]
+                _set_state(conn, f"spa_seed_{s['id']}",
+                           f"{iso(now)}：591 租屋列表找到 {total} 筆，排入新網址 {res['added']}")
+            except PermissionError as e:
+                _set_state(conn, f"spa_seed_{s['id']}", f"{iso(now)}：{e}")
             conn.execute("UPDATE crawl_seed SET last_run_at = ? WHERE id = ?", (iso(now), s["id"]))
             continue
         pages = range(1, s["pages"] + 1) if "{page}" in s["url_template"] else [None]
