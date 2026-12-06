@@ -182,3 +182,25 @@ def test_sale_normal_page_not_mislabeled_parking():
     assert d["kind"] != "車位"
     assert d["building_ping"] == 28.5
     assert abs(float(d["public_ratio"]) - 0.31) < 1e-9
+
+
+def test_claim_is_atomic(tmp_path):
+    """多工作程併行：兩個連線同時 claim 不得拿到同一筆。"""
+    import datetime
+    import sqlite3
+    from housedb import crawl, db
+    p = str(tmp_path / "c.db")
+    db.connect(p).close()
+    c1 = sqlite3.connect(p, timeout=10)
+    c1.row_factory = sqlite3.Row
+    c2 = sqlite3.connect(p, timeout=10)
+    c2.row_factory = sqlite3.Row
+    for i in range(2):
+        crawl.enqueue(c1, [f"https://sale.591.com.tw/home/house/detail/2/{21000001 + i}.html"])
+    c1.commit()
+    now = datetime.datetime.now(datetime.timezone.utc)
+    a = crawl.pick_next(c1, now, claim=True)   # 認領即 commit（實作內建）
+    b = crawl.pick_next(c2, now, claim=True)
+    assert a and b and a["url"] != b["url"]
+    assert c1.execute("SELECT COUNT(*) FROM crawl_queue WHERE status='pending'").fetchone()[0] == 0
+    assert c1.execute("SELECT COUNT(*) FROM crawl_queue WHERE status='leased'").fetchone()[0] == 2

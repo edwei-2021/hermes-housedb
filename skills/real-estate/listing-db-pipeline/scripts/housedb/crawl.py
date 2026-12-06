@@ -168,7 +168,30 @@ def enqueue_refresh(conn, now: datetime, days: float, limit: int) -> int:
     return cur.rowcount
 
 
-def pick_next(conn, now: datetime):
+def pick_next(conn, now: datetime, claim: bool = False):
+    """取下一筆待抓。claim=True 時一步 UPDATE…RETURNING 原子認領（status→leased）：
+    多工作程併行（`crawl --workers` 場景＝多個 crawl 行程共用同一庫）必須用 claim 取件，
+    否則 SELECT+UPDATE 兩步會搶同一筆（12-06 Ed 提速 1200頁/時，多程併行改造）。"""
+    if claim:
+        # 先挑（不加鎖）再以 status 條件 UPDATE 搶佔：搶不到（已被別程認領，rowcount=0）就換下一筆。
+        # 不用 UPDATE…RETURNING 是因為它回傳「更新後」的列，會把認領前的 pending/suspect
+        # 狀態蓋掉——gone 二次確認等邏輯要看原狀態。
+        for _ in range(100):
+            row = conn.execute(
+                """SELECT url, status FROM crawl_queue WHERE status IN ('pending', 'suspect')
+                     AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+                   ORDER BY priority DESC, added_at, url LIMIT 1""", (iso(now),)).fetchone()
+            if row is None:
+                return None
+            cur = conn.execute(
+                """UPDATE crawl_queue SET status='leased', attempts=attempts+1, last_attempt_at=?
+                   WHERE url=? AND status IN ('pending', 'suspect')""", (iso(now), row["url"]))
+            if cur.rowcount == 1:
+                conn.commit()  # 認領立即寫入：抓頁期間不持鎖，多工作程才不會互鎖
+                fresh = dict(conn.execute("SELECT * FROM crawl_queue WHERE url=?", (row["url"],)).fetchone())
+                fresh["status"] = row["status"]  # 保留認領前狀態供 gone 二次確認等邏輯判別
+                return fresh
+        return None
     return conn.execute(
         """SELECT * FROM crawl_queue WHERE status IN ('pending', 'suspect')
              AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
@@ -230,7 +253,10 @@ class CrawlLock:
     """以鎖檔避免同一個資料庫同時跑兩個 crawl。超過 LOCK_STALE_HOURS 的鎖檔視為殘留，自動清除。"""
 
     def __init__(self, db_path: str):
-        self.path = Path(str(db_path) + ".crawl.lock")
+        # 多工作程併行（12-06 提速）：每程設 HOUSEDB_WORKER=N 各持自己的鎖檔；
+        # 佇列不搶同一筆改由 pick_next(claim=True) 原子認領保證。
+        worker = os.environ.get("HOUSEDB_WORKER", "")
+        self.path = Path(str(db_path) + ".crawl.lock" + (f".{worker}" if worker else ""))
         self.acquired = False
 
     def __enter__(self):
@@ -296,6 +322,14 @@ def _run(conn, fetcher_factory, *, max_pages, max_minutes, refresh_days, save_di
     if cd:
         return {"status": "cooldown", "cooldown_until": cd}
 
+    # 崩潰工作程的遺留leased回收（lease 超過 1 小時視為死認領）
+    reclaimed = conn.execute(
+        """UPDATE crawl_queue SET status='pending', next_attempt_at=NULL
+           WHERE status='leased' AND last_attempt_at < ?""",
+        (iso(now - timedelta(minutes=60)),)).rowcount
+    if reclaimed:
+        conn.commit()
+
     seeds_expanded = expand_seeds(conn, now)
     refreshed = enqueue_refresh(conn, now, refresh_days, max_pages)
     if pick_next(conn, now) is None:
@@ -323,12 +357,12 @@ def _run(conn, fetcher_factory, *, max_pages, max_minutes, refresh_days, save_di
                 out["note"] = "已達時間上限，剩餘項目留到下次"
                 break
             now = now_fn()
-            item = pick_next(conn, now)
+            item = pick_next(conn, now, claim=True)  # 原子認領：多工作程共用佇列不搶同一筆
             if item is None:
                 break
+            # 認領立即 commit：抓頁（數秒）期間不持有寫入交易，多工作程才不會互鎖
+            conn.commit()
             url, kind = item["url"], item["kind"]
-            conn.execute("UPDATE crawl_queue SET attempts = attempts + 1, last_attempt_at = ? WHERE url = ?",
-                         (iso(now), url))
             t0 = time.monotonic()
             try:
                 snap = fetcher.fetch(url, scrolls=4 if kind == "list" else 2)  # 詳情 2 捲觸發相簿 lazy-load
@@ -351,7 +385,7 @@ def _run(conn, fetcher_factory, *, max_pages, max_minutes, refresh_days, save_di
             state, reason = classify(snap, kind)
             if state == "blocked":
                 # 被擋不算這個網址的失敗：退回 attempts，整個 crawl 進入冷卻
-                conn.execute("UPDATE crawl_queue SET attempts = attempts - 1 WHERE url = ?", (url,))
+                conn.execute("UPDATE crawl_queue SET status='pending', attempts = attempts - 1 WHERE url = ?", (url,))
                 out["status"] = "blocked"
                 out["cooldown_until"] = _start_cooldown(conn, now)
                 out["note"] = f"{url}：{reason}"
@@ -405,12 +439,12 @@ def _done(conn, url, now):
 
 
 def _retry_later(conn, item, now, error, out):
-    attempts = item["attempts"] + 1
+    attempts = item["attempts"]  # claim 取件時已 +1（RETURNING 回傳新值）
     if attempts >= MAX_ATTEMPTS:
         conn.execute("UPDATE crawl_queue SET status='failed', last_error=? WHERE url=?", (error, item["url"]))
     else:
         nxt = iso(now + timedelta(hours=2 ** (attempts - 1)))
-        conn.execute("UPDATE crawl_queue SET next_attempt_at=?, last_error=? WHERE url=?",
+        conn.execute("""UPDATE crawl_queue SET status='pending', next_attempt_at=?, last_error=? WHERE url=?""",
                      (nxt, error, item["url"]))
     conn.commit()
     out["pages_failed"] += 1
