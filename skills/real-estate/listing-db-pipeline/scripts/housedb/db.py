@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import tempfile
@@ -268,7 +269,9 @@ def connect(path: str, data_dir: str | None = None) -> HouseConn:
     conn.row_factory = sqlite3.Row
     _check_version(conn)
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 30000")   # 背景擷取輪進行中也能寫入（等待而非報 locked）
+    # 背景擷取輪進行中也能寫入（等待而非報 locked）。多工併行時 1 號工開機展開
+    # 可能持大交易數分鐘（D 碟 9p 上尤其慢），工作程用 env 拉高等待上限。
+    conn.execute("PRAGMA busy_timeout = %d" % int(os.environ.get("HOUSEDB_BUSY_TIMEOUT", "30000")))
     conn.execute("PRAGMA journal_mode = WAL") if path != ":memory:" else None
     conn.executescript(SCHEMA)
     _migrate(conn)          # 舊檔缺 area_basis 等欄位時補上（冪等）
