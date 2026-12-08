@@ -330,7 +330,11 @@ def _run(conn, fetcher_factory, *, max_pages, max_minutes, refresh_days, save_di
     if reclaimed:
         conn.commit()
 
-    seeds_expanded = expand_seeds(conn, now)
+    # 併行提速（12-08）：展開只做一次、由 1 號工（或獨跑）負責——4 工同展開
+    # 會重複抓同一批列表頁，且 1 號工的展開長交易會把 2–4 號的連線寫入撞死
+    # （12-08 實測 sqlite3.OperationalError: database is locked）。
+    _worker = os.environ.get("HOUSEDB_WORKER", "")
+    seeds_expanded = expand_seeds(conn, now) if _worker in ("", "1") else 0
     refreshed = enqueue_refresh(conn, now, refresh_days, max_pages)
     if pick_next(conn, now) is None:
         return {"status": "idle", "seeds_expanded": seeds_expanded, "refresh_queued": refreshed}
