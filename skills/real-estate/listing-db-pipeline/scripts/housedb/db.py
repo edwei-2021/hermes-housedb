@@ -280,7 +280,12 @@ def connect(path: str, data_dir: str | None = None) -> HouseConn:
             conn.execute(sql)
         except sqlite3.OperationalError:
             pass  # 沒有 R*Tree 或 FTS5 模組時自動改用退路
-    conn.execute("INSERT OR IGNORE INTO schema_meta VALUES ('version', ?)", (str(SCHEMA_VERSION),))
+    try:
+        conn.execute("INSERT OR IGNORE INTO schema_meta VALUES ('version', ?)", (str(SCHEMA_VERSION),))
+    except sqlite3.OperationalError:
+        # 12-08 實測：併行時 1 號工的展開提交流水會讓 2–4 號工這行冪等寫入
+        # 餓死到 busy_timeout 上限。版本已由 _check_version 保證，寫不進無妨。
+        pass
     if data_dir:
         conn.data_dir = Path(data_dir).expanduser()
     elif path == ":memory:":
