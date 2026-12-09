@@ -184,8 +184,13 @@ def _enrich_union(d: dict, snap: dict, text: str) -> None:
         if m and "無" != m.group(1):
             d["extra"]["community"] = m.group(1)
 
-    is_park = d.get("kind") == "車位" or "車位" in (d["title"] or "") or \
-        ("車位" in hero and bool(_PARK_TYPE_RE.search(hero)))
+    # 車位判定只認結構信號（12-09 教訓：房屋賣點常寫「雙車位/三車位」、
+    # hero 常含「含車位價格／坡平」，關鍵字誤染 761 筆房屋進車位池）：
+    # ①出售頁規格表專用欄「車位坪數／車位種類」（房屋頁只有「車位：X坪…
+    #   已含售金內」附屬描述，不會出現該欄名）；
+    # ②麵包屑類型槽＝「○○區 車位 (掛牌編號|多少萬)」（房屋該槽是電梯大樓等）。
+    is_park = d.get("kind") == "車位" or "車位坪數" in text or "車位種類" in text \
+        or re.search(r"[\u4e00-\u9fa5]{1,4}區\s+車位\s+(?=[RQ]?\d|[\d,]+萬|\d+\s*元)", hero)
     if is_park:
         d["kind"] = "車位"
         if not d["extra"].get("park_type"):
