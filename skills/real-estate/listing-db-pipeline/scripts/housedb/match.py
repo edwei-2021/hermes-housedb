@@ -411,6 +411,13 @@ def run(conn: sqlite3.Connection, listings: list[dict], at: str | None = None) -
         merged = {f: _vote([m.get(f) for m in members], list(range(len(members))))
                   for f in PROPERTY_FIELDS}
         coord = _consensus_coord(members)
+        if coord is None and existing:
+            # 成員皆無座標時（如 591 租賃坐標只存在 property 層），
+            # 保留既有座標，不得覆寫成 NULL（12-09 dedupe 事故教訓）。
+            row = conn.execute(
+                "SELECT lat, lng FROM property WHERE id=? AND lat IS NOT NULL",
+                (existing[0],)).fetchone()
+            coord = (row[0], row[1]) if row else None
         merged["lat"], merged["lng"] = coord if coord else (None, None)
         merged["updated_at"] = now()
         cols = list(merged)
