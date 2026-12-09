@@ -806,7 +806,7 @@ def _crawl_text(r: dict) -> str:
     if r["status"] == "cooldown":
         return f"冷卻中，到 {_tw(r['cooldown_until'])}（台北時間）才會繼續"
     if r["status"] == "idle":
-        return "佇列裡沒有到期的項目"
+        return "佇列無可抓項目（無到期件，亦無距上次嘗試逾補抓門檻的退避件）"
     lines = [f"housedb 擷取：成功 {r['pages_ok']} 頁、失敗 {r['pages_failed']} 頁、照片 {r['photos']} 張"
              + (f"，從列表頁發現 {r['discovered']} 個新物件" if r["discovered"] else "")]
     if r["new_listings"]:
