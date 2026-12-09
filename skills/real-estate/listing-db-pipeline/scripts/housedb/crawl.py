@@ -168,6 +168,28 @@ def enqueue_refresh(conn, now: datetime, days: float, limit: int) -> int:
     return cur.rowcount
 
 
+def _pick_due(conn, now: datetime):
+    """取件選擇：到期優先；全沒到期時補一筆最早退避的（idle fallback）。
+
+    背景（12-09）：蜜罐 dead-id 重試風暴把上万筆正常項目的 next_attempt_at 退避到下午，
+    早上開工「沒有到期項目」→ 83 秒自然收工 → 包裝迴圈誤判崩壞 sleep 600 空轉。
+    補抓限制：距上次嘗試超過 HOUSEDB_IDLE_FALLBACK_GAP_MIN（預設 15）分鐘才補，
+    避免對剛失敗的 URL 連打；只要還有到期件就永遠輪不到補抓，退避語意不變。
+    """
+    row = conn.execute(
+        """SELECT url, status FROM crawl_queue WHERE status IN ('pending', 'suspect')
+             AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+           ORDER BY priority DESC, added_at, url LIMIT 1""", (iso(now),)).fetchone()
+    if row is not None:
+        return row
+    gap = int(os.environ.get("HOUSEDB_IDLE_FALLBACK_GAP_MIN", "15"))
+    return conn.execute(
+        """SELECT url, status FROM crawl_queue WHERE status IN ('pending', 'suspect')
+             AND (last_attempt_at IS NULL OR last_attempt_at <= ?)
+           ORDER BY next_attempt_at, priority DESC, added_at, url LIMIT 1""",
+        (iso(now - timedelta(minutes=gap)),)).fetchone()
+
+
 def pick_next(conn, now: datetime, claim: bool = False):
     """取下一筆待抓。claim=True 時一步 UPDATE…RETURNING 原子認領（status→leased）：
     多工作程併行（`crawl --workers` 場景＝多個 crawl 行程共用同一庫）必須用 claim 取件，
@@ -177,10 +199,7 @@ def pick_next(conn, now: datetime, claim: bool = False):
         # 不用 UPDATE…RETURNING 是因為它回傳「更新後」的列，會把認領前的 pending/suspect
         # 狀態蓋掉——gone 二次確認等邏輯要看原狀態。
         for _ in range(100):
-            row = conn.execute(
-                """SELECT url, status FROM crawl_queue WHERE status IN ('pending', 'suspect')
-                     AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-                   ORDER BY priority DESC, added_at, url LIMIT 1""", (iso(now),)).fetchone()
+            row = _pick_due(conn, now)
             if row is None:
                 return None
             cur = conn.execute(
@@ -192,10 +211,10 @@ def pick_next(conn, now: datetime, claim: bool = False):
                 fresh["status"] = row["status"]  # 保留認領前狀態供 gone 二次確認等邏輯判別
                 return fresh
         return None
-    return conn.execute(
-        """SELECT * FROM crawl_queue WHERE status IN ('pending', 'suspect')
-             AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
-           ORDER BY priority DESC, added_at, url LIMIT 1""", (iso(now),)).fetchone()
+    row = _pick_due(conn, now)
+    if row is None:
+        return None
+    return conn.execute("SELECT * FROM crawl_queue WHERE url=?", (row["url"],)).fetchone()
 
 
 def queue_status(conn, now: datetime | None = None) -> dict:
