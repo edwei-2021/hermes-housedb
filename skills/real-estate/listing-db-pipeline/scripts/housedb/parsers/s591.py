@@ -52,6 +52,11 @@ def parse(snap: dict) -> dict:
     d["listing_type"] = "rent" if "rent.591" in url else "sale"
     d["title"] = meta.get("og:title") or snap.get("title")
     fill_common(d, text, LABELS, snap)
+    if d["listing_type"] == "rent":
+        # 12-09 修（Ed 指正 22369687 月租 888）：fill_common 的「租金」欄標籤會中招
+        # 行銷文案「租金包含網路,另有額外費用888元/月」→ 誤取管理費/附加費。
+        # 正典＝規格表結構（標籤「租金」獨立一行＋純數字值）；退路依序 hero 窗、og desc。
+        d["price"] = _rent_price(text, meta) or d["price"]
     if "land.591" in url:
         d["kind"] = "土地"
 
@@ -116,6 +121,27 @@ _PIN_RE = re.compile(r'"([\u4e00-\u9fff][^"]{2,30})",\s*"(2[2-5]\.[0-9]{4,})",\s
 
 def _unescape(html: str) -> str:
     return re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), html or "")
+
+
+_RENT_SPEC_RE = re.compile(r"租金\s*\n\s*([\d,]{3,8})\s*元\s*/\s*月")
+_RENT_HERO_RE = re.compile(r"([\d,]{3,8})\s*元\s*/\s*月")
+_RENT_BAD_PRE = ("管理費", "清潔費", "服務費", "費用", "附加")
+
+
+def _rent_price(text: str, meta: dict) -> "int | None":
+    """租賃月租正典：規格表「租金」獨立標籤行＋純數字值 > hero 窗（排除費用詞前導）> og desc。"""
+    m = _RENT_SPEC_RE.search(text)
+    if m:
+        return N.to_yuan(m.group(1) + "元")
+    hero = _hero_window(text)
+    for hm in _RENT_HERO_RE.finditer(hero):
+        pre = hero[max(0, hm.start() - 8):hm.start()]
+        if any(w in pre for w in _RENT_BAD_PRE):
+            continue
+        return N.to_yuan(hm.group(1) + "元")
+    desc = N.clean(meta.get("description") or meta.get("og:description") or "")
+    m = _RENT_HERO_RE.search(desc)
+    return N.to_yuan(m.group(1) + "元") if m else None
 
 
 def _hero_window(text: str) -> str:
