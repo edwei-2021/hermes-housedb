@@ -86,7 +86,13 @@ SPA 列表種子只拿第一屏（中山 1500–3500 萬在庫 33 件 vs 591 實
 - 崩潰遺留 leased 超過 60 分鐘在 run() 開頭自動回收。
 - 併行數 3、延遲 1,2 秒（延遲是每程各自計時；SPA 渲染 5–7s 是主要成本，3 程 ≈1200–1500 頁/時）。robot 檔每程各取一次（3 倍 robots.txt 請求，可接受）。
 
-
+## 2026-12-12 直譯器同源綁定＋起跑閘門（Ed 12-12 提問「如何避免又死於 playwright 缺失」）
+根因鏈：①排程腳本裸 `python3` 起 worker，直譯器隨啟動環境 PATH 漂移（tools python 有 playwright、`~/.hermes/installs` venv 沒有）②playwright 延遲載入→起跑十餘分鐘後才崩 ③電斷用同一錯 python 重啟→死迴圈。
+決定（三層，一次到位）：
+- **同源綁定**：`scripts/housedb_env.sh` 為唯一直譯器來源——候選依序實測 `import playwright.sync_api`，第一個通過者写入 `HOUSEDB_PYTHON`（可推導、tools python 換版不壞，不用魔法絕對路徑）。呼叫端（union_backfill／daily_crawl／resume_after_cooldown）一律 source 後用 `$HOUSEDB_PYTHON -m housedb`；純 stdlib 的輔助查詢維持裸 python3（無此依賴，不擴大釘選面）。
+- **起跑閘門**：`housedb_preflight` 預檢不過→整班不起跑，T=0 告警 TG Home DM 6492216968（sysops 路由正典 12-10）。
+- **崩潰特徵斷路**：同一錯誤簽名連續 2 次判環境類→收工＋告警，不再重試（網路類才配重試）。
+執行序：腳本釘選於 12-12 backfill 班次收工後落地（不動運行中 bash），以預檢實跑當煙測。
 ## 2026-12-13 實價登錄層動工（Ed：「實價登錄動工，要跟 housedb 結合，建立在相同資料庫上」）
 掛牌＝會變動會下架的廣告視角；成交登記＝永不變事實。同資料庫、獨立 `txn_record` 表（`transaction` 為 SQLite 保留字，故改名），不污染掛牌統計。
 - 自然鍵 (season, ttype, case_no)＝內政部案號；115S3 台北實測 sale 5,716／rent 1,201 零重複。整列 CSV 原文存 raw JSON、不做內容去重；更正登記＝同案號 INSERT OR REPLACE 覆寫＝最新為準（新季池已合併更正檔，實測 namelist 無獨立更正檔）。
