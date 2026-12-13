@@ -904,6 +904,53 @@ def cmd_sites(conn, args):
 
 # ------------------------------------------------------------------ 參數
 
+def cmd_txn(conn, args):
+    """實價登錄（Ed 12-13 動工）：import 匯入季池 / match 配對下架掛牌 /
+    near 半徑查詢 / stats 統計。成交登記＝永不變事實，獨立 txn_record 表。"""
+    from . import txn
+    txn.ensure_table(conn)
+    if args.action == "import":
+        door_db = args.door_db or txn.DOOR_DB_DEFAULT
+        dg = txn.DoorGeo(door_db) if Path(door_db).exists() else None
+        st = txn.import_seasons(
+            conn, args.season_dir or txn.SEASON_DIR_DEFAULT,
+            seasons=args.seasons.split(",") if args.seasons else None,
+            city=args.city, types=tuple(args.types.split(",")), door_geo=dg)
+        if OUT_JSON:
+            print(json.dumps(st, ensure_ascii=False))
+        else:
+            print(f"季數 {st['seasons']}｜筆數 {st['rows']}｜有座標 {st['geo']}"
+                  f"（{st['geo']*100//max(st['rows'],1)}%）")
+        return 0
+    if args.action == "match":
+        st = txn.match_txn(conn, max_days=args.max_days)
+        print(f"成交配對寫入 {st['matched']} 筆（property_event type=txn）")
+        return 0
+    if args.action == "near":
+        rows = txn.near(conn, args.lat, args.lng, km=args.km,
+                        ttype=args.ttype, city=args.city)
+        if OUT_JSON:
+            print(json.dumps(rows, ensure_ascii=False))
+            return 0
+        print(f"半徑 {args.km}km 內實登 {len(rows)} 筆")
+        for r in rows[:60]:
+            price = (r["unit_price_m2"] or 0) * 3.30578 / 10000
+            print(f"  {r['ymd']} {r['ttype']:4} {r['district']}{(r['door'] or '')[:24]}"
+                  f"｜{(r['area_m2'] or 0)/3.30578:.1f}坪｜總價{r['total'] or 0:,}"
+                  f"｜單價{price:.2f}萬/坪｜{r['floor_src']}/{r['floor_total']}"
+                  f"｜{r['geo_src'] or '無定位'}｜距{r['dist_m']}m｜案號{r['case_no']}")
+        return 0
+    # stats
+    rows = conn.execute(
+        "SELECT ttype, COUNT(*), SUM(ymd IS NOT NULL), SUM(lat IS NOT NULL),"
+        " SUM(listing_id IS NOT NULL), MIN(ymd), MAX(ymd) FROM txn_record"
+        " GROUP BY ttype").fetchall()
+    for ttype, n, has_ymd, has_geo, matched, lo, hi in rows:
+        print(f"{ttype}: {n} 筆｜日期 {has_ymd}｜座標 {has_geo}"
+              f"｜已配對 {matched}｜期間 {lo}~{hi}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="housedb", description="台灣房地產銷售與租賃資料庫")
     ap.add_argument("--db", default="houses.db", help="SQLite 檔案路徑（預設 houses.db）")
@@ -942,6 +989,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("decision", choices=["same", "different"]); p.add_argument("--note", help="判定理由（建議必填）")
     sub.add_parser("decisions")
     p = sub.add_parser("report"); p.add_argument("--csv")
+
+    p = sub.add_parser("txn", help="實價登錄成交/租賃登記（獨立 txn_record 表）")
+    ns = p.add_subparsers(dest="action", required=True)
+    q = ns.add_parser("import", help="匯入實登季池 zip（冪等，同案號覆寫＝更正版）")
+    q.add_argument("--season-dir", default=None)
+    q.add_argument("--seasons", help="逗號分隔季別；預設目錄內全部")
+    q.add_argument("--city", default="a", help="縣市代碼（a=台北市 o=新竹市 e=高雄市）")
+    q.add_argument("--types", default="sale,rent")
+    q.add_argument("--door-db", default=None)
+    q = ns.add_parser("match", help="成交配對下架掛牌（gone_at 閘門）")
+    q.add_argument("--max-days", type=int, default=90)
+    q = ns.add_parser("near", help="半徑查詢")
+    q.add_argument("--lat", type=float, required=True); q.add_argument("--lng", type=float, required=True)
+    q.add_argument("--km", type=float, default=1.0)
+    q.add_argument("--ttype", choices=["sale", "rent"]); q.add_argument("--city")
+    ns.add_parser("stats")
 
     p = sub.add_parser("search", help="搜尋標的物")
     g = p.add_argument_group("指定物件")
@@ -1015,7 +1078,8 @@ HANDLERS = {"fetch": cmd_fetch, "ingest": cmd_ingest, "inspect": cmd_inspect, "r
             "snapshot": cmd_snapshot, "dedupe": cmd_dedupe, "show": cmd_show, "events": cmd_events, "gone": cmd_gone,
             "review": cmd_review, "dups": cmd_dups, "label": cmd_label, "decisions": cmd_decisions, "report": cmd_report,
             "search": cmd_search, "need": cmd_need, "attr": cmd_attr, "ai": cmd_ai, "queue": cmd_queue,
-            "seed": cmd_seed, "crawl": cmd_crawl, "changes": cmd_changes, "sites": cmd_sites}
+            "seed": cmd_seed, "crawl": cmd_crawl, "changes": cmd_changes, "sites": cmd_sites,
+            "txn": cmd_txn}
 
 
 NO_DB = {"inspect", "sites"}      # 不需要開資料庫的指令
