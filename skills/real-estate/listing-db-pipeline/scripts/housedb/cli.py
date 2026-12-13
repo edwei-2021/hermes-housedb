@@ -44,7 +44,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import ai, crawl, db, lifecycle, match, parsers, query, slim, store
+from . import ai, crawl, db, lifecycle, match, parsers, query, slim, store, watch
 
 OUT_JSON = False
 TW = timezone(timedelta(hours=8))   # 台灣沒有日光節約時間，用固定時差即可
@@ -904,6 +904,33 @@ def cmd_sites(conn, args):
 
 # ------------------------------------------------------------------ 參數
 
+def cmd_watch(conn, args):
+    """更新分層管理（tier 0/1/2，見 watch.py 模組說明）。"""
+    if args.action == "add":
+        r = watch.add_watch(conn, source=args.source, source_id=args.source_id,
+                            tier=args.tier)
+        if not r.get("ok"):
+            print(r["error"])
+            return 1
+        print(f"{'已設為' if r['changed'] else '本來就是'} tier {r['tier']}"
+              f"（property {r['property_id']}）")
+        return 0
+    if args.action == "sync-reports":
+        st = watch.sync_tiers(conn, days=args.days)
+        print(f"報告代碼 {st['codes']}｜命中資料庫 {st['matched']}"
+              f"｜升入 tier1 {st['promoted']}｜已在核心 {st['already_core']}"
+              f"｜查無此碼 {st['unmatched']}")
+        return 0
+    st = watch.tier_stats(conn)
+    total = sum(st.values()) or 1
+    print(f"{'層':<20}{'數量':>8}{'比例':>8}")
+    for k, name in (("0", "核心追蹤(日更)"), ("1", "比較池(週期覆核)"),
+                    ("2", "長尾(不覆核)")):
+        n = st.get(k, 0)
+        print(f"{name:<20}{n:>8}{n / total:>7.1%}")
+    return 0
+
+
 def cmd_txn(conn, args):
     """實價登錄（Ed 12-13 動工）：import 匯入季池 / match 配對下架掛牌 /
     near 半徑查詢 / stats 統計。成交登記＝永不變事實，獨立 txn_record 表。"""
@@ -990,6 +1017,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("decisions")
     p = sub.add_parser("report"); p.add_argument("--csv")
 
+    p = sub.add_parser("watch", help="更新分層：0=核心日更 1=報告引用池 2=長尾不覆核")
+    wsub = p.add_subparsers(dest="action", required=True)
+    q = wsub.add_parser("add", help="把既有刊登的標的物設為指定層")
+    q.add_argument("--source", default="591"); q.add_argument("--source-id", required=True)
+    q.add_argument("--tier", type=int, choices=(0, 1), required=True)
+    q = wsub.add_parser("sync-reports", help="近 N 日任務報告引用過的掛牌升入 tier 1")
+    q.add_argument("--days", type=int, default=30)
+    wsub.add_parser("stats", help="各層物件數")
+
     p = sub.add_parser("txn", help="實價登錄成交/租賃登記（獨立 txn_record 表）")
     ns = p.add_subparsers(dest="action", required=True)
     q = ns.add_parser("import", help="匯入實登季池 zip（冪等，同案號覆寫＝更正版）")
@@ -1057,7 +1093,8 @@ def build_parser() -> argparse.ArgumentParser:
         q = ss.add_parser(a); q.add_argument("id", type=int)
     p = sub.add_parser("crawl", help="從佇列擷取一批（給排程用）")
     p.add_argument("--max-pages", type=int, default=40); p.add_argument("--max-minutes", type=float, default=25)
-    p.add_argument("--refresh-days", type=float, default=7, help="抓過幾天的物件要回頭更新（0 = 不更新）")
+    p.add_argument("--refresh-days", type=float, default=14,
+                   help="tier1 比較池抓過幾天要回頭更新（0 = 不更新；tier0 固定日更、tier2 不覆核）")
     p.add_argument("--delay", default="3,6", help="每頁間隔秒數「最短,最長」")
     p.add_argument("--max-photos", type=int, default=1, help="每頁抓取幾張照片（預設 1＝只抓封面照，Ed 12-04）")
     p.add_argument("--keep-photos", type=int, default=1, help="每頁落地幾張照片（預設 1＝只存封面照）")
@@ -1079,7 +1116,7 @@ HANDLERS = {"fetch": cmd_fetch, "ingest": cmd_ingest, "inspect": cmd_inspect, "r
             "review": cmd_review, "dups": cmd_dups, "label": cmd_label, "decisions": cmd_decisions, "report": cmd_report,
             "search": cmd_search, "need": cmd_need, "attr": cmd_attr, "ai": cmd_ai, "queue": cmd_queue,
             "seed": cmd_seed, "crawl": cmd_crawl, "changes": cmd_changes, "sites": cmd_sites,
-            "txn": cmd_txn}
+            "txn": cmd_txn, "watch": cmd_watch}
 
 
 NO_DB = {"inspect", "sites"}      # 不需要開資料庫的指令

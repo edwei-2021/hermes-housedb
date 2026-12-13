@@ -1,7 +1,7 @@
 ---
 name: listing-db-pipeline
 description: 收到房屋或土地的銷售／租賃網址，要擷取入庫、合併同一標的物或查看標的物時使用。
-version: 2.1.0
+version: 2.2.0
 author: housedb
 license: MIT
 platforms: [linux, macos, windows]
@@ -113,6 +113,20 @@ metadata:
   × 樓層差 ≤1；一成交只配最高分，<0.55 留 NULL 不硬配；命中寫
   `property_event(type='txn')` 旗標。成交≠該掛牌成交，僅為「疑似同一物件成交」，
   報告引用需保留此語氣。
+
+## 更新分層 tier（第一招「縮小需求面」，Ed 12-14 准）
+
+591 自 12-12 起對高頻覆核擋鎖（全庫 7 天輪 ≈ 2,400 頁/日）。覆核流量依 `property.tier` 分層：
+
+| tier | 意義 | 覆核週期 | 怎麼進入 |
+|---|---|---|---|
+| 0 | 核心追蹤（watchdog 標的） | 每日（上限 60 頁） | `housedb watch add --source 591 --source-id <碼> --tier 0` |
+| 1 | 報告引用比較池 | `crawl --refresh-days`（預設 14 天） | `housedb watch sync-reports`（掃近 30 日任務報告的 591 詳情頁 URL） |
+| 2 | 長尾 | 不主動覆核 | 預設；被報告引用後 sync 升入 1 |
+
+- 新任務跑完報告後執行一次 `watch sync-reports`，報告引用的物件就會進入週期覆核。
+- 報告目錄清單在 `watch.py` 的 `REPORT_DIRS`（新任務目錄要登記）；備份目錄（路徑含 bak）自動排除。
+- 產出量級：tier1 ≈ 3.7k → 260 頁/日＋tier0 個位數，對照原全庫輪降約 8 倍。
 
 ## Pitfalls
 

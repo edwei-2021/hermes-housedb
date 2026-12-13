@@ -2,6 +2,18 @@
 
 格式：每個版本列出新增、變更、修正。skill 行為有變動時，同步提高該 skill frontmatter 的 `version`。
 
+## 2.2.0（2026-12-14）
+
+### 新增
+
+- **更新分層 tier**（`housedb/watch.py`、`watch` 指令）：591 自 12-12 起擋高頻覆核（全庫 7 天輪 ≈2,400 頁/日）。tier0 核心日更（`watch add`）、tier1 報告引用池週期覆核（`watch sync-reports` 掃近 30 日任務報告 URL）、tier2 長尾不主動覆核——覆核流量降約 8 倍（Ed 12-14 准，「第一招：縮小需求面」）
+- `enqueue_refresh` 依 tier 分層排入；`crawl --refresh-days` 語意改為 tier1 周期（預設 7→14 天）
+- `property.tier`／`tier_updated_at` 欄位（`_migrate` 冪等加欄）
+
+### 變更
+
+- 舊全庫 `--refresh-days` 一視同仁覆核停止；既有 refresh 相關測試改標 tier=1 表達比較池語意
+
 ## 2.1.0（2026-12-13）
 
 ### 新增

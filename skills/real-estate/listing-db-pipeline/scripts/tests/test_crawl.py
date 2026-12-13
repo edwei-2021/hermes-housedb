@@ -135,6 +135,7 @@ def test_refresh_detects_price_change(env):
     conn, clock, pages, fetcher, run, _ = env
     crawl.enqueue(conn, [URL_SINYI])
     run()
+    conn.execute("UPDATE property SET tier=1")   # 分層後只有比較池/核心會週期覆核
     pages[URL_SINYI] = detail("sinyi_6128CP.json", URL_SINYI, price_text="1,988萬")
     clock.advance(days=3)
     assert run(refresh_days=7)["status"] == "idle"              # 還沒到更新時間
@@ -205,6 +206,7 @@ def test_gone_marks_inactive_and_hides_from_search(env):
     conn, clock, pages, fetcher, run, _ = env
     crawl.enqueue(conn, [URL_SINYI, URL_591])
     run()
+    conn.execute("UPDATE property SET tier=1")   # 分層後覆核只對比較池/核心
     pid = conn.execute("SELECT property_id FROM listing WHERE source_id='6128CP'").fetchone()[0]
     pages[URL_SINYI] = {"status": 200, "final_url": "https://www.sinyi.com.tw/buy/list", "text": "列表 " * 50}
     pages[URL_591] = {"status": 200, "text": "此物件已成交，感謝您的關注 " * 10}
