@@ -1,7 +1,7 @@
 ---
 name: listing-db-pipeline
 description: 收到房屋或土地的銷售／租賃網址，要擷取入庫、合併同一標的物或查看標的物時使用。
-version: 2.0.0
+version: 2.1.0
 author: housedb
 license: MIT
 platforms: [linux, macos, windows]
@@ -66,6 +66,9 @@ metadata:
 | 重新解析所有快照 | `terminal(command="RUN reparse", timeout=1800)` |
 | 匯出 CSV | `terminal(command="RUN report --csv ~/housedb/exports/all.csv", timeout=300)` |
 | 已支援的平台 | `terminal(command="RUN sites", timeout=30)` |
+| 實登匯入（季池，冪等） | `RUN txn import --city a`（全季可達 10 分鐘，用 background） |
+| 實登半徑查詢 | `RUN txn near --lat 25.0567 --lng 121.5406 --km 1 [--ttype sale] --json` |
+| 成交↔下架掛牌配對 | `RUN txn match [--max-days 90]` |
 
 `fetch` 的選項：`--no-photos`、`--no-screenshot`、`--no-dedupe`。結束碼：0 成功、1 部分失敗、2 參數錯誤。
 
@@ -91,6 +94,25 @@ metadata:
 
 完整範例：`skill_view("listing-db-pipeline", "examples/walkthrough.md")`。
 資料表與檔案結構：`skill_view("listing-db-pipeline", "references/schema.md")`。
+
+## 實價登錄層（transaction／Ed 12-13 動工）
+
+掛牌是會變動、會下架的廣告視角；成交登記是永不變的事實——分開存放才不污染掛牌統計。
+
+- 表 `txn_record`（`transaction` 是 SQLite 保留字，故改名）。自然鍵 (season, ttype,
+  case_no)＝內政部案號，季內唯一實測；整列原文存 `raw` JSON，不做內容去重；
+  更正登記＝同案號 INSERT OR REPLACE 覆寫＝最新為準（新季池已合併更正檔）。
+- 來源正典：`/mnt/d/h-data/lvr-cache/season/<季>.zip`（使用者下載、唯讀）內
+  `{city}_lvr_land_a.csv`（買賣）／`_b.csv`（租賃）。CSV 第二列英文對照必跳；
+  民國日 7 碼、建築完成 7 碼（3 碼民國年）。租賃 `total`＝月租、`park_price`
+  勿併入單價（「月租8000元/月」類行銷話術在 parser 層已標，見 decisions）。
+- 座標：`door_taipei.db` 門牌庫精準→同段最近號插補（gap≤6 直用、≤20 兜底，
+  `geo_src` 標來源）。投影單源 pyproj EPSG:3826→4326，禁第二套實作（座標教訓
+  11-13）；外部驗證錨：龍江路 215 號 → (25.056685,121.540630)。
+- 配對（`txn match`）：成交日往前 0～max_days 有 `gone_at` 的刊登 × 坪數 ±10%
+  × 樓層差 ≤1；一成交只配最高分，<0.55 留 NULL 不硬配；命中寫
+  `property_event(type='txn')` 旗標。成交≠該掛牌成交，僅為「疑似同一物件成交」，
+  報告引用需保留此語氣。
 
 ## Pitfalls
 
