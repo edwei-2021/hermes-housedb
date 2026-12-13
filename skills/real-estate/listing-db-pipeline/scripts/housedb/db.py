@@ -234,6 +234,14 @@ def _migrate(conn) -> None:
         conn.execute("ALTER TABLE listing ADD COLUMN dedup_note TEXT")
     if "dedup_confidence" not in cols:
         conn.execute("ALTER TABLE property ADD COLUMN dedup_confidence REAL")
+    # 更新分層（第一招「縮小需求面」，Ed 2026-12-14 准）：
+    # tier 0=核心追蹤（日更）、1=報告引用比較池（週期覆核）、2=長尾（不主動覆核，
+    # 被報告引用時經 `watch sync-reports` 升入 1）。把覆核流量從全庫 7 天輪
+    # （~2,400 頁/日，591 已開始擋鎖）壓到 ~300 頁/日的人類量級。
+    if "tier" not in cols:
+        conn.execute("ALTER TABLE property ADD COLUMN tier INTEGER NOT NULL DEFAULT 2")
+    if "tier_updated_at" not in cols:
+        conn.execute("ALTER TABLE property ADD COLUMN tier_updated_at TEXT")
 
 DOC_TEXT_LIMIT = 30_000   # 頁面文字放進全文索引的上限（完整內容仍在快照檔）
 

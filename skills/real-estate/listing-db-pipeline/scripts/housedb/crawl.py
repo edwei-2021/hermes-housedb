@@ -154,18 +154,43 @@ def expand_seeds(conn, now: datetime, *, bff_expand: Callable | None = None,
     return n
 
 
+REFRESH_TIER0_DAYS = 1    # 核心追蹤物件：固定日更（watch add --tier 0）
+REFRESH_TIER0_CAP = 60    # 核心每日上限（目前標的 <10，留大餘裕；防異常膨脹）
+
+
 def enqueue_refresh(conn, now: datetime, days: float, limit: int) -> int:
-    """抓過超過 days 天的物件頁重新排入，用來追蹤價格變化與下架。"""
-    if days <= 0 or limit <= 0:
+    """更新排入——分層（第一招「縮小需求面」，Ed 12-14 准）：
+
+    tier 0 核心追蹤：固定每 REFRESH_TIER0_DAYS 天覆核（不受 days 參數影響）。
+    tier 1 比較池：抓過超過 days 天（--refresh-days，預設 14）覆核，上限 limit。
+    tier 2 長尾：不主動覆核——報告引用到时由 `watch sync-reports` 升入 tier 1。
+    """
+    if limit <= 0:
         return 0
-    cutoff = iso(now - timedelta(days=days))
+    total = 0
+    cutoff0 = iso(now - timedelta(days=REFRESH_TIER0_DAYS))
     cur = conn.execute(
         """UPDATE crawl_queue SET status='pending', priority=?, attempts=0, next_attempt_at=NULL
-           WHERE url IN (SELECT url FROM crawl_queue WHERE kind='detail' AND status='done'
-                         AND done_at < ? ORDER BY done_at LIMIT ?)""",
-        (PRIORITY_REFRESH, cutoff, limit))
+           WHERE url IN (SELECT q.url FROM crawl_queue q
+                         JOIN listing l ON l.url = q.url
+                         JOIN property p ON p.id = l.property_id
+                         WHERE q.kind='detail' AND q.status='done' AND p.tier=0
+                           AND q.done_at < ? ORDER BY q.done_at LIMIT ?)""",
+        (PRIORITY_REFRESH, cutoff0, REFRESH_TIER0_CAP))
+    total += cur.rowcount
+    if days > 0:
+        cutoff1 = iso(now - timedelta(days=days))
+        cur = conn.execute(
+            """UPDATE crawl_queue SET status='pending', priority=?, attempts=0, next_attempt_at=NULL
+               WHERE url IN (SELECT q.url FROM crawl_queue q
+                             JOIN listing l ON l.url = q.url
+                             JOIN property p ON p.id = l.property_id
+                             WHERE q.kind='detail' AND q.status='done' AND p.tier=1
+                               AND q.done_at < ? ORDER BY q.done_at LIMIT ?)""",
+            (PRIORITY_REFRESH, cutoff1, limit))
+        total += cur.rowcount
     conn.commit()
-    return cur.rowcount
+    return total
 
 
 def _pick_due(conn, now: datetime):
